@@ -39,7 +39,7 @@ class JvmInkCanvasStore(
 
     private fun resolveInkPath(canvasId: CanvasId): Path {
         validateSegment(canvasId.value, "canvasId")
-        return inkDir.resolve("${canvasId.value}.json")
+        return resolveContainedPath(inkDir, "${canvasId.value}.json")
     }
 }
 
@@ -64,28 +64,40 @@ class JvmImageAssetStore(
 
     private fun resolveImagePath(imageId: ImageId, cleanExt: String): Path {
         validateSegment(imageId.value, "imageId")
-        return imagesDir.resolve("${imageId.value}.$cleanExt")
+        return resolveContainedPath(imagesDir, "${imageId.value}.$cleanExt")
     }
 
     private fun normalizeExtension(ext: String): String {
         val cleaned = ext.trim().removePrefix(".").lowercase()
-        require(cleaned.isNotEmpty() && cleaned.all { it.isLetterOrDigit() }) {
+        require(cleaned.isNotEmpty() && cleaned.all { it in 'a'..'z' || it in '0'..'9' }) {
             "Invalid image extension: $ext"
         }
         return cleaned
     }
 }
 
+private val SAFE_SEGMENT_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
 private fun validateSegment(value: String, label: String) {
     require(
         value.isNotEmpty() &&
-            !value.contains('/') &&
-            !value.contains('\\') &&
+            value != "." &&
+            value != ".." &&
             !value.contains("..") &&
-            value != ".",
+            !value.endsWith('.') &&
+            SAFE_SEGMENT_REGEX.matches(value),
     ) {
         "Invalid $label: $value"
     }
+}
+
+private fun resolveContainedPath(dir: Path, fileName: String): Path {
+    val normalizedDir = dir.toAbsolutePath().normalize()
+    val resolved = normalizedDir.resolve(fileName).normalize()
+    require(resolved.startsWith(normalizedDir) && resolved != normalizedDir) {
+        "Resolved path escapes target directory: $fileName"
+    }
+    return resolved
 }
 
 private fun atomicWriteBytes(target: Path, bytes: ByteArray) {

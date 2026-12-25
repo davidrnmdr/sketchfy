@@ -81,26 +81,42 @@ class NoteRepository(
             )
         }
 
-    fun reparentNote(id: NoteId, newParentId: NoteId?, newSortOrder: Double): Result<Unit> {
-        if (queries.selectNoteById(id.value).executeAsOneOrNull() == null) {
-            return Result.failure(IllegalArgumentException("Note not found: ${id.value}"))
-        }
-        if (newParentId == id) {
-            return Result.failure(IllegalArgumentException("Cannot reparent note onto itself: ${id.value}"))
-        }
-        if (newParentId != null) {
-            if (queries.selectNoteById(newParentId.value).executeAsOneOrNull() == null) {
-                return Result.failure(IllegalArgumentException("Parent note not found: ${newParentId.value}"))
-            }
-            if (isDescendant(candidateAncestor = id, startNode = newParentId)) {
-                return Result.failure(
-                    IllegalArgumentException("Cycle detected: cannot reparent ${id.value} under descendant ${newParentId.value}"),
+    fun reparentNote(id: NoteId, newParentId: NoteId?, newSortOrder: Double): Result<Unit> =
+        db.transactionWithResult {
+            val source = queries.selectNoteById(id.value).executeAsOneOrNull()
+                ?: return@transactionWithResult Result.failure(
+                    IllegalArgumentException("Note not found: ${id.value}"),
+                )
+            if (source.deleted_at != null) {
+                return@transactionWithResult Result.failure(
+                    IllegalArgumentException("Cannot reparent trashed note: ${id.value}"),
                 )
             }
-        }
+            if (newParentId == id) {
+                return@transactionWithResult Result.failure(
+                    IllegalArgumentException("Cannot reparent note onto itself: ${id.value}"),
+                )
+            }
+            if (newParentId != null) {
+                val parent = queries.selectNoteById(newParentId.value).executeAsOneOrNull()
+                    ?: return@transactionWithResult Result.failure(
+                        IllegalArgumentException("Parent note not found: ${newParentId.value}"),
+                    )
+                if (parent.deleted_at != null) {
+                    return@transactionWithResult Result.failure(
+                        IllegalArgumentException("Cannot reparent under trashed note: ${newParentId.value}"),
+                    )
+                }
+                if (isDescendant(candidateAncestor = id, startNode = newParentId)) {
+                    return@transactionWithResult Result.failure(
+                        IllegalArgumentException(
+                            "Cycle detected: cannot reparent ${id.value} under descendant ${newParentId.value}",
+                        ),
+                    )
+                }
+            }
 
-        val now = clock()
-        db.transaction {
+            val now = clock()
             queries.updateNoteParentAndOrder(
                 parent_note_id = newParentId?.value,
                 sort_order = newSortOrder,
@@ -108,15 +124,14 @@ class NoteRepository(
                 id = id.value,
             )
             markNoteDirty(id, now)
+            Result.success(Unit)
         }
-        return Result.success(Unit)
-    }
 
     fun softDeleteSubtree(id: NoteId) {
-        val subtreeIds = collectSubtreeIds(id)
-        if (subtreeIds.isEmpty()) return
-        val now = clock()
         db.transaction {
+            val subtreeIds = collectSubtreeIds(id)
+            if (subtreeIds.isEmpty()) return@transaction
+            val now = clock()
             for (noteId in subtreeIds) {
                 queries.updateNoteDeletedAt(deleted_at = now, updated_at = now, id = noteId.value)
                 queries.deleteFtsForNote(noteId.value)
@@ -126,10 +141,24 @@ class NoteRepository(
     }
 
     fun restoreSubtree(id: NoteId) {
-        val subtreeIds = collectSubtreeIds(id)
-        if (subtreeIds.isEmpty()) return
-        val now = clock()
         db.transaction {
+            val root = queries.selectNoteById(id.value).executeAsOneOrNull() ?: return@transaction
+            val subtreeIds = collectSubtreeIds(id)
+            val now = clock()
+
+            val rootParentId = root.parent_note_id
+            if (rootParentId != null) {
+                val parent = queries.selectNoteById(rootParentId).executeAsOneOrNull()
+                if (parent == null || parent.deleted_at != null) {
+                    queries.updateNoteParentAndOrder(
+                        parent_note_id = null,
+                        sort_order = root.sort_order,
+                        updated_at = now,
+                        id = id.value,
+                    )
+                }
+            }
+
             for (noteId in subtreeIds) {
                 queries.updateNoteDeletedAt(deleted_at = null, updated_at = now, id = noteId.value)
                 val restored = queries.selectNoteById(noteId.value).executeAsOneOrNull()?.toDomain()
@@ -142,12 +171,39 @@ class NoteRepository(
     }
 
     fun purgeNote(id: NoteId) {
-        val now = clock()
         db.transaction {
-            queries.deleteFtsForNote(id.value)
-            queries.deleteLinksForSource(id.value)
-            queries.deleteNoteById(id.value)
-            markNoteDirty(id, now)
+            val now = clock()
+            val toPurge = mutableListOf(id)
+            val visited = mutableSetOf(id.value)
+            val queue = ArrayDeque<String>()
+            queue.addLast(id.value)
+
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
+                for (childId in queries.selectChildIds(current).executeAsList()) {
+                    if (!visited.add(childId)) continue
+                    val child = queries.selectNoteById(childId).executeAsOneOrNull() ?: continue
+                    if (child.deleted_at != null) {
+                        toPurge.add(NoteId(childId))
+                        queue.addLast(childId)
+                    } else {
+                        queries.updateNoteParentAndOrder(
+                            parent_note_id = null,
+                            sort_order = child.sort_order,
+                            updated_at = now,
+                            id = childId,
+                        )
+                        markNoteDirty(NoteId(childId), now)
+                    }
+                }
+            }
+
+            for (purgeId in toPurge) {
+                queries.deleteFtsForNote(purgeId.value)
+                queries.deleteLinksForSource(purgeId.value)
+                queries.deleteNoteById(purgeId.value)
+                markNoteDirty(purgeId, now)
+            }
         }
     }
 

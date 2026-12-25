@@ -82,6 +82,18 @@ class JvmLocalFileStoresTest {
             assertFailsWith<IllegalArgumentException> {
                 store.save(ImageId("../escape"), "png", payload)
             }
+            for (badId in listOf("foo:bar", "C:evil", "bad\u0000name", "ctrl\u0007char", "trailing.", "a\\b", "a/b")) {
+                assertFailsWith<IllegalArgumentException>("Expected rejection for imageId='$badId'") {
+                    store.save(ImageId(badId), "png", payload)
+                }
+            }
+
+            val inkStore = JvmInkCanvasStore(vaultDir = vaultDir)
+            for (badId in listOf("../escape", "foo:bar", "C:evil", "bad\u0000name", "ctrl\u0007char", "trailing.")) {
+                assertFailsWith<IllegalArgumentException>("Expected rejection for canvasId='$badId'") {
+                    inkStore.load(CanvasId(badId))
+                }
+            }
         } finally {
             vaultDir.toFile().deleteRecursively()
         }

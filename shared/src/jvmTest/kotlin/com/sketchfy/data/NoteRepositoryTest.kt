@@ -280,6 +280,68 @@ class NoteRepositoryTest {
     }
 
     @Test
+    fun restoreChildWhileParentRemainsTrashedPromotesChildToRoot() {
+        val parentId = NoteId("parent")
+        val childId = NoteId("child")
+        val grandChildId = NoteId("grandchild")
+
+        repository.saveNote(Note(parentId, null, "Parent", 0.0, emptyList(), 1_000L, 1_000L))
+        repository.saveNote(Note(childId, parentId, "Child", 1.0, emptyList(), 1_000L, 1_000L))
+        repository.saveNote(Note(grandChildId, childId, "Grandchild", 2.0, emptyList(), 1_000L, 1_000L))
+
+        nowMs = 2_000L
+        repository.softDeleteSubtree(parentId)
+
+        nowMs = 3_000L
+        repository.restoreSubtree(childId)
+
+        val activeById = repository.listActiveNotes().associateBy { it.id }
+        assertEquals(setOf(childId, grandChildId), activeById.keys)
+        assertNull(activeById.getValue(childId).parentNoteId)
+        assertEquals(childId, activeById.getValue(grandChildId).parentNoteId)
+        assertEquals(listOf(parentId), repository.listTrashedNotes().map { it.id })
+    }
+
+    @Test
+    fun purgeNoteLeavesNoDanglingParentReferences() {
+        val trashedParentId = NoteId("trashed-parent")
+        val trashedChildId = NoteId("trashed-child")
+        val activeParentId = NoteId("active-parent")
+        val activeChildId = NoteId("active-child")
+
+        repository.saveNote(Note(trashedParentId, null, "Trashed Parent", 0.0, emptyList(), 1_000L, 1_000L))
+        repository.saveNote(Note(trashedChildId, trashedParentId, "Trashed Child", 1.0, emptyList(), 1_000L, 1_000L))
+        repository.softDeleteSubtree(trashedParentId)
+
+        repository.purgeNote(trashedParentId)
+        assertNull(repository.getNote(trashedParentId))
+        assertNull(repository.getNote(trashedChildId))
+
+        repository.saveNote(Note(activeParentId, null, "Active Parent", 0.0, emptyList(), 1_000L, 1_000L))
+        repository.saveNote(Note(activeChildId, activeParentId, "Active Child", 1.0, emptyList(), 1_000L, 1_000L))
+
+        repository.purgeNote(activeParentId)
+        assertNull(repository.getNote(activeParentId))
+        val survivingChild = repository.getNote(activeChildId)
+        assertNotNull(survivingChild)
+        assertNull(survivingChild.parentNoteId)
+    }
+
+    @Test
+    fun reparentNoteRejectsTrashedSourceOrTrashedParent() {
+        val activeId = NoteId("active")
+        val trashedId = NoteId("trashed")
+
+        repository.saveNote(Note(activeId, null, "Active", 0.0, emptyList(), 1_000L, 1_000L))
+        repository.saveNote(Note(trashedId, null, "Trashed", 1.0, emptyList(), 1_000L, 1_000L))
+        repository.softDeleteSubtree(trashedId)
+
+        assertTrue(repository.reparentNote(activeId, trashedId, 0.0).isFailure)
+        assertTrue(repository.reparentNote(trashedId, activeId, 0.0).isFailure)
+        assertTrue(repository.reparentNote(trashedId, null, 0.0).isFailure)
+    }
+
+    @Test
     fun desktopDriverFactoryPersistsNotesAcrossReopen() {
         val tempDir = Files.createTempDirectory("sketchfy-db-test")
         try {
