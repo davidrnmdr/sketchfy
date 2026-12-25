@@ -13,7 +13,14 @@ kotlin {
             implementation(libs.compose.ui)
             implementation(libs.compose.foundation)
         }
+        jvmTest.dependencies {
+            implementation(kotlin("test"))
+        }
     }
+}
+
+tasks.withType<Test> {
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
 compose.desktop {
