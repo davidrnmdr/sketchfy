@@ -46,6 +46,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed as isPointerCtrlPressed
 import androidx.compose.ui.input.pointer.isMetaPressed as isPointerMetaPressed
@@ -62,6 +63,7 @@ import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.InkCanvasData
 import com.sketchfy.domain.model.PaperBackground
+import com.sketchfy.domain.model.StylusAction
 import com.sketchfy.ink.InkEngine
 import com.sketchfy.ink.input.StylusInputSource
 import com.sketchfy.ink.render.InkBandCache
@@ -130,10 +132,12 @@ fun InkFocusOverlay(
     onClose: () -> Unit,
     onCanvasMetadataChanged: (logicalHeight: Float, background: PaperBackground) -> Unit = { _, _ -> },
     surfaceRegistry: InkSurfaceRegistry? = null,
+    isFocusActive: Boolean = true,
     clockMs: (() -> Long)? = null,
 ) {
     val latestOnClose by rememberUpdatedState(onClose)
     val latestOnMetadataChanged by rememberUpdatedState(onCanvasMetadataChanged)
+    val latestIsFocusActive by rememberUpdatedState(isFocusActive)
 
     val cameraState = remember(canvasId) { mutableStateOf(FocusCameraState()) }
     var initializedCamera by remember(canvasId) { mutableStateOf(false) }
@@ -212,8 +216,10 @@ fun InkFocusOverlay(
         }
     }
 
-    LaunchedEffect(canvasId) {
-        focusRequester.requestFocus()
+    LaunchedEffect(canvasId, isFocusActive) {
+        if (isFocusActive) {
+            focusRequester.requestFocus()
+        }
     }
 
     LaunchedEffect(stylusSource, engine, policy.acceptsStylusDrawing) {
@@ -227,6 +233,9 @@ fun InkFocusOverlay(
                 fallbackViewport = viewport,
             )
             if (filtered.isNotEmpty()) {
+                if (latestIsFocusActive && filtered.any { it.action == StylusAction.DOWN }) {
+                    focusRequester.requestFocus()
+                }
                 engine.onStylusSamples(filtered) { xPx, yPx ->
                     val cam = cameraState.value
                     val origin = canvasOrigin
@@ -436,6 +445,17 @@ fun InkFocusOverlay(
                 }
             }
 
+            val focusOnPressModifier = Modifier.pointerInput(focusRequester) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Press && latestIsFocusActive) {
+                            focusRequester.requestFocus()
+                        }
+                    }
+                }
+            }
+
             val mouseDrawModifier = Modifier.mouseDrawingInput(
                 enabled = policy.acceptsStylusDrawing,
                 engine = engine,
@@ -467,6 +487,7 @@ fun InkFocusOverlay(
                             )
                         }
                     }
+                    .then(focusOnPressModifier)
                     .then(pinchModifier)
                     .then(wheelModifier)
                     .then(middleMousePanModifier)

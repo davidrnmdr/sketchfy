@@ -356,6 +356,7 @@ private fun SketchfyDesktopShell(
                     )
                 },
                 surfaceRegistry = surfaceRegistry,
+                isFocusActive = !isBlockedByModal,
                 clockMs = System::currentTimeMillis,
             )
         }
