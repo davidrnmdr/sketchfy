@@ -88,4 +88,15 @@ class LaTeXSafetyAndHighlighterTest {
         assertEquals("fun main() // plain", plain.text)
         assertTrue(plain.spanStyles.isEmpty())
     }
+
+    @Test
+    fun splitInlineTokensPreservesWhitespaceAndPunctuationWithoutExtraGaps() {
+        assertEquals(emptyList(), splitInlineTokens(""))
+        assertEquals(listOf("."), splitInlineTokens("."))
+        assertEquals(listOf("Hello ", "world"), splitInlineTokens("Hello world"))
+        assertEquals(listOf(" ", "equals ", "zero."), splitInlineTokens(" equals zero."))
+
+        val sample = "  See  formula: "
+        assertEquals(sample, splitInlineTokens(sample).joinToString(""))
+    }
 }

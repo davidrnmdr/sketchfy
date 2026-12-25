@@ -202,22 +202,25 @@ fun RenderedBlockView(
                         )
                     } else {
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             segment.runs.forEach { run ->
                                 when (run) {
                                     is PlainText -> InlinePlainTextRun(run = run, baseStyle = baseStyle)
-                                    is InlineMath -> SafeLatexView(
-                                        latex = run.latex,
-                                        fontSize = baseStyle.fontSize,
-                                    )
-                                    is NoteLink -> NoteLinkChip(
-                                        link = run,
-                                        resolved = resolveLink(run.targetNoteId, run.targetSectionId),
-                                        onClick = { onClickLink(run.targetNoteId, run.targetSectionId) },
-                                    )
+                                    is InlineMath -> Box(modifier = Modifier.padding(horizontal = 2.dp)) {
+                                        SafeLatexView(
+                                            latex = run.latex,
+                                            fontSize = baseStyle.fontSize,
+                                        )
+                                    }
+                                    is NoteLink -> Box(modifier = Modifier.padding(horizontal = 2.dp)) {
+                                        NoteLinkChip(
+                                            link = run,
+                                            resolved = resolveLink(run.targetNoteId, run.targetSectionId),
+                                            onClick = { onClickLink(run.targetNoteId, run.targetSectionId) },
+                                        )
+                                    }
                                     is DisplayMath -> Unit
                                 }
                             }
@@ -284,6 +287,24 @@ private fun buildPlainAnnotatedString(runs: List<PlainText>): AnnotatedString = 
     }
 }
 
+internal fun splitInlineTokens(text: String): List<String> {
+    if (text.isEmpty()) return emptyList()
+    val tokens = mutableListOf<String>()
+    var i = 0
+    val n = text.length
+    if (text[0].isWhitespace()) {
+        while (i < n && text[i].isWhitespace()) i++
+        tokens += text.substring(0, i)
+    }
+    while (i < n) {
+        val start = i
+        while (i < n && !text[i].isWhitespace()) i++
+        while (i < n && text[i].isWhitespace()) i++
+        tokens += text.substring(start, i)
+    }
+    return tokens
+}
+
 @Composable
 private fun InlinePlainTextRun(run: PlainText, baseStyle: TextStyle) {
     if (run.code) {
@@ -298,13 +319,14 @@ private fun InlinePlainTextRun(run: PlainText, baseStyle: TextStyle) {
                 .padding(horizontal = 4.dp, vertical = 1.dp),
         )
     } else {
-        Text(
-            text = run.text,
-            style = baseStyle.copy(
-                fontWeight = if (run.bold) FontWeight.Bold else baseStyle.fontWeight,
-                fontStyle = if (run.italic) FontStyle.Italic else FontStyle.Normal,
-            ),
+        val styled = baseStyle.copy(
+            fontWeight = if (run.bold) FontWeight.Bold else baseStyle.fontWeight,
+            fontStyle = if (run.italic) FontStyle.Italic else FontStyle.Normal,
         )
+        val tokens = remember(run.text) { splitInlineTokens(run.text) }
+        tokens.forEach { token ->
+            Text(text = token, style = styled)
+        }
     }
 }
 

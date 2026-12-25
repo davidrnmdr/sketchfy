@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.OutputTransformation
-import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,13 +46,14 @@ fun CodeBlockView(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var languageMenuExpanded by remember { mutableStateOf(false) }
-    val textState = rememberTextFieldState(initialText = block.code)
-    val latestCode by rememberUpdatedState(block.code)
+    var languageMenuExpanded by remember(block.id) { mutableStateOf(false) }
+    val textState = remember(block.id) { TextFieldState(initialText = block.code) }
+    var lastEmitted by remember(block.id) { mutableStateOf(block.code) }
     val latestOnChangeSource by rememberUpdatedState(onChangeSource)
 
     LaunchedEffect(block.id, block.code) {
-        if (textState.text.toString() != block.code) {
+        if (block.code != lastEmitted && block.code != textState.text.toString()) {
+            lastEmitted = block.code
             textState.setTextAndPlaceCursorAtEnd(block.code)
         }
     }
@@ -61,7 +62,8 @@ fun CodeBlockView(
         snapshotFlow { textState.text.toString() }
             .distinctUntilChanged()
             .collect { current ->
-                if (current != latestCode) {
+                if (current != lastEmitted) {
+                    lastEmitted = current
                     latestOnChangeSource(current)
                 }
             }
