@@ -98,6 +98,26 @@ private const val GEOM_SETTLED_EPS = 0.05f
 private const val TOP_BAR_FIT_PADDING_DP = 88f
 private const val ARROW_LENGTH = 10f
 private const val ARROW_HALF_WIDTH = 4.8f
+private const val SHAFT_PULLBACK_RATIO = 0.65f
+private const val ORIGIN_DOT_BASE_RADIUS = 3.0f
+private const val ORIGIN_DOT_MIN_RADIUS = 2.2f
+private const val ORIGIN_DOT_MAX_RADIUS = 4.5f
+private const val EDGE_ALPHA_EMPHASIZED = 0.98f
+private const val EDGE_ALPHA_NORMAL = 0.72f
+private const val EDGE_ALPHA_DIMMED = 0.16f
+private const val EDGE_STROKE_EMPHASIZED = 2.4f
+private const val EDGE_STROKE_NORMAL = 1.6f
+
+internal fun edgeColorAlpha(
+    connectedToHover: Boolean,
+    connectedToActive: Boolean,
+    anyHovered: Boolean,
+): Float = when {
+    connectedToHover -> EDGE_ALPHA_EMPHASIZED
+    anyHovered -> EDGE_ALPHA_DIMMED
+    connectedToActive -> EDGE_ALPHA_EMPHASIZED
+    else -> EDGE_ALPHA_NORMAL
+}
 
 private class AnimatedBlobGeom(
     var cx: Float,
@@ -109,6 +129,7 @@ private class AnimatedBlobGeom(
 private class ContourScratchBuffers(initialCapacity: Int = 64) {
     var xs = FloatArray(initialCapacity)
     var ys = FloatArray(initialCapacity)
+    var count: Int = 0
 
     fun ensureCapacity(required: Int) {
         if (required > xs.size) {
@@ -168,11 +189,23 @@ fun BlobGraphScreen(
         computeHighlightedIds(effectiveHoveredId, scene.edges)
     }
 
+    val edgeFanOffsets = remember(scene) {
+        BlobGraphLayoutEngine.computeEdgeFanOffsets(
+            edges = scene.edges,
+            blobsById = scene.blobs.associateBy { it.id },
+        )
+    }
+
+    val contourCache = remember { HashMap<NoteId, ContourScratchBuffers>() }
+
     LaunchedEffect(scene) {
         val current = hoveredNoteId
         if (current != null && scene.blobs.none { it.id == current }) {
             hoveredNoteId = null
         }
+        val activeIds = HashSet<NoteId>(scene.blobs.size)
+        for (blob in scene.blobs) activeIds.add(blob.id)
+        contourCache.keys.retainAll(activeIds)
     }
 
     val density = LocalDensity.current
@@ -190,7 +223,6 @@ fun BlobGraphScreen(
     val animatedBlobs = remember { ArrayList<LaidOutBlob>() }
     val animatedById = remember { HashMap<NoteId, LaidOutBlob>() }
     val hoverBoostById = remember { HashMap<NoteId, Float>() }
-    val contourScratch = remember { ContourScratchBuffers() }
     val scratchPath = remember { Path() }
     val textMeasurer = rememberTextMeasurer(cacheSize = 512)
     val focusRequester = remember { FocusRequester() }
@@ -471,6 +503,7 @@ fun BlobGraphScreen(
                     val amplitude = (BASE_FLUID_AMPLITUDE + (HOVER_FLUID_AMPLITUDE - BASE_FLUID_AMPLITUDE) * hoverBoost)
                         .coerceAtMost(BlobGraphLayoutEngine.MAX_FLUID_AMPLITUDE)
 
+                    val contourBuffer = contourCache.getOrPut(blob.id) { ContourScratchBuffers() }
                     drawFluidBlob(
                         blob = blob,
                         timeSec = timeSec,
@@ -480,19 +513,28 @@ fun BlobGraphScreen(
                         isActive = isActive,
                         dimAlpha = dimAlpha,
                         zoom = safeZoom,
-                        contourScratch = contourScratch,
+                        contourScratch = contourBuffer,
                         path = scratchPath,
                     )
                 }
 
-                // 2. Render curved Bezier link edges + arrowheads + linkCount badges
-                for (edge in currentScene.edges) {
+                // 2. Render margin-anchored source-colored Bezier link edges + origin dots + arrowheads + linkCount badges
+                for (edgeIndex in currentScene.edges.indices) {
+                    val edge = currentScene.edges[edgeIndex]
                     val source = animatedById[edge.sourceId] ?: continue
                     val target = animatedById[edge.targetId] ?: continue
+                    val sourceContour = contourCache[edge.sourceId] ?: continue
+                    val targetContour = contourCache[edge.targetId] ?: continue
+                    val fanOffset = if (edgeIndex < edgeFanOffsets.size) edgeFanOffsets[edgeIndex] else 0f
+                    val sourceAccent = accentByNoteId[edge.sourceId] ?: CatppuccinMocha.Mauve
                     drawLinkEdge(
                         edge = edge,
                         source = source,
                         target = target,
+                        sourceContour = sourceContour,
+                        targetContour = targetContour,
+                        sourceAccent = sourceAccent,
+                        fanAngleOffsetRad = fanOffset,
                         hoveredNoteId = effectiveHoveredId,
                         activeNoteId = activeNoteId,
                         zoom = safeZoom,
@@ -700,7 +742,10 @@ private fun DrawScope.drawFluidBlob(
     path: Path,
 ) {
     val vertexCount = blob.contour.size
-    if (vertexCount < 3) return
+    if (vertexCount < 3) {
+        contourScratch.count = 0
+        return
+    }
     contourScratch.ensureCapacity(vertexCount)
     val count = BlobGraphLayoutEngine.deformFluidBlobInto(
         blob = blob,
@@ -709,6 +754,7 @@ private fun DrawScope.drawFluidBlob(
         outXs = contourScratch.xs,
         outYs = contourScratch.ys,
     )
+    contourScratch.count = count
     if (count < 3) return
     buildSmoothClosedPath(contourScratch.xs, contourScratch.ys, count, path)
 
@@ -759,6 +805,10 @@ private fun DrawScope.drawLinkEdge(
     edge: LaidOutEdge,
     source: LaidOutBlob,
     target: LaidOutBlob,
+    sourceContour: ContourScratchBuffers,
+    targetContour: ContourScratchBuffers,
+    sourceAccent: Color,
+    fanAngleOffsetRad: Float,
     hoveredNoteId: NoteId?,
     activeNoteId: NoteId?,
     zoom: Float,
@@ -766,79 +816,96 @@ private fun DrawScope.drawLinkEdge(
     path: Path,
     countLayout: TextLayoutResult?,
 ) {
-    val p0 = source.center
-    val p2 = target.center
-    val dx = p2.x - p0.x
-    val dy = p2.y - p0.y
-    val dist = hypot(dx, dy)
-    if (!dist.isFinite() || dist < 1e-3f) return
+    val anchors = BlobGraphLayoutEngine.resolveEdgeMarginAnchors(
+        source = source,
+        target = target,
+        sourceXs = sourceContour.xs,
+        sourceYs = sourceContour.ys,
+        sourceCount = sourceContour.count,
+        targetXs = targetContour.xs,
+        targetYs = targetContour.ys,
+        targetCount = targetContour.count,
+        fanAngleOffsetRad = fanAngleOffsetRad,
+    )
+    val span = hypot(anchors.end.x - anchors.start.x, anchors.end.y - anchors.start.y)
+    if (!span.isFinite() || span < 1e-3f) return
 
-    val p1 = BlobGraphLayoutEngine.computeEdgeControlPoint(p0, p2)
-
-    val connectedToHover = hoveredNoteId != null &&
+    val anyHovered = hoveredNoteId != null
+    val connectedToHover = anyHovered &&
         (edge.sourceId == hoveredNoteId || edge.targetId == hoveredNoteId)
     val connectedToActive = activeNoteId != null &&
         (edge.sourceId == activeNoteId || edge.targetId == activeNoteId)
 
-    val edgeColor = when {
-        connectedToHover -> CatppuccinMocha.Lavender.copy(alpha = 0.95f)
-        hoveredNoteId != null -> CatppuccinMocha.Overlay1.copy(alpha = 0.18f)
-        connectedToActive -> CatppuccinMocha.Blue.copy(alpha = 0.85f)
-        else -> CatppuccinMocha.Overlay1.copy(alpha = 0.58f)
-    }
-    val baseStroke = if (connectedToHover) 2.2f else 1.5f
+    val edgeColor = sourceAccent.copy(
+        alpha = edgeColorAlpha(
+            connectedToHover = connectedToHover,
+            connectedToActive = connectedToActive,
+            anyHovered = anyHovered,
+        ),
+    )
+    val isEmphasized = connectedToHover || (!anyHovered && connectedToActive)
+    val baseStroke = if (isEmphasized) EDGE_STROKE_EMPHASIZED else EDGE_STROKE_NORMAL
     val strokeWidth = (baseStroke / zoom).coerceIn(1.1f, 4.0f)
 
-    // Place arrowhead cleanly at target outer rim when separated, or at t = 0.68 when nested/close.
-    val trimToRim = dist > source.radius + target.radius + 18f
-    val arrowT = if (trimToRim) {
-        (1f - (target.radius + 4f) / dist).coerceIn(0.55f, 0.94f)
-    } else {
-        0.68f
+    var tanX = anchors.end.x - anchors.control.x
+    var tanY = anchors.end.y - anchors.control.y
+    var tanLen = hypot(tanX, tanY)
+    if (!tanLen.isFinite() || tanLen < 1e-3f) {
+        tanX = anchors.end.x - anchors.start.x
+        tanY = anchors.end.y - anchors.start.y
+        tanLen = hypot(tanX, tanY)
     }
+    val hasTangent = tanLen.isFinite() && tanLen >= 1e-3f
+    val ux = if (hasTangent) tanX / tanLen else 0f
+    val uy = if (hasTangent) tanY / tanLen else 0f
 
-    val tip = evalQuadBezier(p0, p1, p2, arrowT)
-    val tangent = evalQuadBezierTangent(p0, p1, p2, arrowT)
-    val tanLen = hypot(tangent.x, tangent.y)
+    // Shorten the shaft back along the end tangent so StrokeCap.Round never pokes past the sharp arrowhead tip.
+    val shaftEndX: Float
+    val shaftEndY: Float
+    if (hasTangent && span > ARROW_LENGTH) {
+        val pullback = ARROW_LENGTH * SHAFT_PULLBACK_RATIO
+        shaftEndX = anchors.end.x - ux * pullback
+        shaftEndY = anchors.end.y - uy * pullback
+    } else {
+        shaftEndX = anchors.end.x
+        shaftEndY = anchors.end.y
+    }
 
     path.reset()
-    path.moveTo(p0.x, p0.y)
-    if (trimToRim) {
-        // Exact De Casteljau subdivision for [0, arrowT]
-        val subCtrlX = p0.x + (p1.x - p0.x) * arrowT
-        val subCtrlY = p0.y + (p1.y - p0.y) * arrowT
-        path.quadraticTo(subCtrlX, subCtrlY, tip.x, tip.y)
-    } else {
-        path.quadraticTo(p1.x, p1.y, p2.x, p2.y)
-    }
+    path.moveTo(anchors.start.x, anchors.start.y)
+    path.quadraticTo(anchors.control.x, anchors.control.y, shaftEndX, shaftEndY)
     drawPath(
         path = path,
         color = edgeColor,
         style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
     )
 
-    if (tanLen.isFinite() && tanLen > 1e-3f) {
-        val ux = tangent.x / tanLen
-        val uy = tangent.y / tanLen
-        val arrowLen = ARROW_LENGTH
-        val arrowHalfW = ARROW_HALF_WIDTH
+    drawCircle(
+        color = edgeColor,
+        radius = (ORIGIN_DOT_BASE_RADIUS / zoom).coerceIn(ORIGIN_DOT_MIN_RADIUS, ORIGIN_DOT_MAX_RADIUS),
+        center = Offset(anchors.start.x, anchors.start.y),
+    )
+
+    if (hasTangent) {
+        val tipX = anchors.end.x
+        val tipY = anchors.end.y
         path.reset()
-        path.moveTo(tip.x, tip.y)
+        path.moveTo(tipX, tipY)
         path.lineTo(
-            tip.x - ux * arrowLen - uy * arrowHalfW,
-            tip.y - uy * arrowLen + ux * arrowHalfW,
+            tipX - ux * ARROW_LENGTH - uy * ARROW_HALF_WIDTH,
+            tipY - uy * ARROW_LENGTH + ux * ARROW_HALF_WIDTH,
         )
         path.lineTo(
-            tip.x - ux * arrowLen + uy * arrowHalfW,
-            tip.y - uy * arrowLen - ux * arrowHalfW,
+            tipX - ux * ARROW_LENGTH + uy * ARROW_HALF_WIDTH,
+            tipY - uy * ARROW_LENGTH - ux * ARROW_HALF_WIDTH,
         )
         path.close()
         drawPath(path = path, color = edgeColor, style = Fill)
     }
 
     if (edge.linkCount > 1 && countLayout != null) {
-        val labelCenter = evalQuadBezier(p0, p1, p2, 0.5f)
-        val dimAlpha = if (hoveredNoteId != null && !connectedToHover) DIMMED_ALPHA_MULTIPLIER else 1f
+        val labelCenter = evalQuadBezier(anchors.start, anchors.control, anchors.end, 0.5f)
+        val dimAlpha = if (anyHovered && !connectedToHover) DIMMED_ALPHA_MULTIPLIER else 1f
         val textWidthDp = countLayout.size.width / densityScale
         val textHeightDp = countLayout.size.height / densityScale
         val pillW = max(18f, textWidthDp + 10f)
@@ -992,14 +1059,6 @@ private fun evalQuadBezier(p0: Point2D, p1: Point2D, p2: Point2D, t: Float): Poi
     return Point2D(
         x = mt * mt * p0.x + 2f * mt * t * p1.x + t * t * p2.x,
         y = mt * mt * p0.y + 2f * mt * t * p1.y + t * t * p2.y,
-    )
-}
-
-private fun evalQuadBezierTangent(p0: Point2D, p1: Point2D, p2: Point2D, t: Float): Point2D {
-    val mt = 1f - t
-    return Point2D(
-        x = 2f * mt * (p1.x - p0.x) + 2f * t * (p2.x - p1.x),
-        y = 2f * mt * (p1.y - p0.y) + 2f * t * (p2.y - p1.y),
     )
 }
 

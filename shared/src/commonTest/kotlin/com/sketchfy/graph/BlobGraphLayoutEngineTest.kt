@@ -672,4 +672,14 @@ class BlobGraphLayoutEngineTest {
             }
         }
     }
+
+    @Test
+    fun edgeColorAlphaPreservesEmphasizedNormalAndDimmedStates() {
+        assertEquals(0.98f, edgeColorAlpha(connectedToHover = true, connectedToActive = false, anyHovered = true), EPS)
+        assertEquals(0.98f, edgeColorAlpha(connectedToHover = true, connectedToActive = true, anyHovered = true), EPS)
+        assertEquals(0.98f, edgeColorAlpha(connectedToHover = false, connectedToActive = true, anyHovered = false), EPS)
+        assertEquals(0.16f, edgeColorAlpha(connectedToHover = false, connectedToActive = false, anyHovered = true), EPS)
+        assertEquals(0.16f, edgeColorAlpha(connectedToHover = false, connectedToActive = true, anyHovered = true), EPS)
+        assertEquals(0.72f, edgeColorAlpha(connectedToHover = false, connectedToActive = false, anyHovered = false), EPS)
+    }
 }
