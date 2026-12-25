@@ -48,6 +48,9 @@ import com.sketchfy.data.JvmImageAssetStore
 import com.sketchfy.data.JvmInkCanvasStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.db.SketchfyDatabase
+import com.sketchfy.desktop.auth.DesktopOAuthConfigStore
+import com.sketchfy.desktop.auth.DesktopOAuthHelper
+import com.sketchfy.desktop.auth.DesktopTokenStore
 import com.sketchfy.desktop.stylus.Win32PointerBridge
 import com.sketchfy.domain.model.BlockId
 import com.sketchfy.domain.model.CanvasId
@@ -58,6 +61,8 @@ import com.sketchfy.ink.ui.InkFocusOverlay
 import com.sketchfy.ink.ui.InkInteractionPolicy
 import com.sketchfy.ink.ui.InkSurfaceRegistry
 import com.sketchfy.ink.ui.InlineInkCanvasBlock
+import com.sketchfy.sync.DriveSyncEngine
+import com.sketchfy.sync.KtorDriveTransport
 import com.sketchfy.ui.editor.EditorAction
 import com.sketchfy.ui.editor.ImageImportService
 import com.sketchfy.ui.editor.NoteEditorScreen
@@ -68,10 +73,13 @@ import com.sketchfy.ui.theme.SketchfyTheme
 import com.sketchfy.ui.trash.TrashScreen
 import com.sketchfy.ui.tree.NoteTreeSidebar
 import com.sketchfy.ui.tree.buildVisibleTree
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
 import kotlinx.coroutines.delay
 import java.awt.Frame
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 private const val TOAST_DURATION_MS = 3500L
 
@@ -87,20 +95,7 @@ internal fun resolveVaultDir(): Path {
 fun main() = application {
     val vaultDir = remember { resolveVaultDir() }
     val driver = remember { DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db")) }
-    val driverClosed = remember { AtomicBoolean(false) }
-    val closeDriverOnce = remember {
-        {
-            if (driverClosed.compareAndSet(false, true)) {
-                try {
-                    driver.close()
-                } catch (_: Throwable) {
-                    // Best-effort cleanup on shutdown.
-                }
-            }
-        }
-    }
-
-    val inkCanvasStore = remember { JvmInkCanvasStore(vaultDir) }
+    val httpClient = remember { HttpClient(CIO) }
     val surfaceRegistry = remember { InkSurfaceRegistry() }
     val pointerBridge = remember {
         Win32PointerBridge(
@@ -110,23 +105,74 @@ fun main() = application {
         )
     }
 
-    val controller = remember {
+    val (controller, inkCanvasStore) = remember {
         val db = SketchfyDatabase(driver)
         val repository = NoteRepository(db = db, clock = System::currentTimeMillis)
-        val imageStore = JvmImageAssetStore(vaultDir)
+        val controllerRef = AtomicReference<DesktopWorkspaceController?>(null)
+        val inkStore = JvmInkCanvasStore(
+            vaultDir = vaultDir,
+            onDirty = { canvasId ->
+                repository.markEntityDirty(DriveSyncEngine.ENTITY_TYPE_INK, canvasId.value)
+                controllerRef.get()?.notifyLocalMutation()
+            },
+        )
+        val imageStore = JvmImageAssetStore(
+            vaultDir = vaultDir,
+            onDirty = { imageId, ext ->
+                repository.markEntityDirty(DriveSyncEngine.ENTITY_TYPE_IMAGE, "${imageId.value}.$ext")
+                controllerRef.get()?.notifyLocalMutation()
+            },
+        )
         val imageImportService = ImageImportService(store = imageStore, clock = System::currentTimeMillis)
-        DesktopWorkspaceController(
+        val tokenStore = DesktopTokenStore(vaultDir.resolve("google-oauth-tokens.dpapi"))
+        val oauthConfigStore = DesktopOAuthConfigStore(vaultDir.resolve("google-oauth-config.dpapi"))
+        val createdController = DesktopWorkspaceController(
             repository = repository,
             imageAssetStore = imageStore,
             imageImportService = imageImportService,
             clock = System::currentTimeMillis,
+            syncDependencies = DesktopSyncDependencies(
+                inkCanvasStore = inkStore,
+                tokenStore = tokenStore,
+                loadOAuthConfig = oauthConfigStore::load,
+                saveOAuthConfig = oauthConfigStore::save,
+                transportFactory = { config -> KtorDriveTransport(http = httpClient, clientConfig = config) },
+                signInWithBrowser = { config ->
+                    DesktopOAuthHelper(clientConfig = config, http = httpClient).signInWithBrowser()
+                },
+            ),
         )
+        controllerRef.set(createdController)
+        createdController to inkStore
+    }
+
+    val resourcesClosed = remember { AtomicBoolean(false) }
+    val closeResourcesOnce = remember {
+        {
+            if (resourcesClosed.compareAndSet(false, true)) {
+                try {
+                    controller.close()
+                } catch (_: Throwable) {
+                    // Best-effort cleanup on shutdown.
+                }
+                try {
+                    httpClient.close()
+                } catch (_: Throwable) {
+                    // Best-effort cleanup on shutdown.
+                }
+                try {
+                    driver.close()
+                } catch (_: Throwable) {
+                    // Best-effort cleanup on shutdown.
+                }
+            }
+        }
     }
 
     Window(
         onCloseRequest = {
             pointerBridge.detach()
-            closeDriverOnce()
+            closeResourcesOnce()
             exitApplication()
         },
         title = "Sketchfy",
@@ -147,7 +193,7 @@ fun main() = application {
         DisposableEffect(window) {
             onDispose {
                 pointerBridge.detach()
-                closeDriverOnce()
+                closeResourcesOnce()
             }
         }
 
@@ -182,6 +228,7 @@ private fun handleGlobalKeyEvent(
         if (current.activeView == WorkspaceView.EDITOR &&
             !current.isQuickSearchOpen &&
             !current.isHelpOpen &&
+            !current.isSettingsOpen &&
             surfaceRegistry.focusedCanvasId == null
         ) {
             val clipboardImage = DesktopClipboard.readImageFromSystemClipboard()
@@ -218,6 +265,7 @@ private fun SketchfyDesktopShell(
 
     val isBlockedByModal = state.isQuickSearchOpen ||
         state.isHelpOpen ||
+        state.isSettingsOpen ||
         state.activeView == WorkspaceView.TRASH ||
         state.activeView == WorkspaceView.GRAPH
     LaunchedEffect(isBlockedByModal) {
@@ -252,9 +300,12 @@ private fun SketchfyDesktopShell(
                 onOpenGraph = { controller.openGraph() },
                 onOpenTrash = { controller.openTrash() },
                 onOpenHelp = { controller.openHelp() },
-                onSyncNow = { controller.syncNowPlaceholder() },
+                onSyncNow = { controller.syncNow() },
                 onToggleExpand = { controller.toggleExpand(it) },
                 allNotes = state.activeNotes,
+                syncStatusLabel = syncStatusBadgeLabel(state.syncState),
+                syncStatusColor = syncStatusColor(state.syncState.status),
+                onOpenSettings = { controller.openSettings() },
             )
 
             Box(
@@ -334,7 +385,7 @@ private fun SketchfyDesktopShell(
                                             controller.showToast("Failed to save ink canvas: $message")
                                         },
                                         surfaceRegistry = surfaceRegistry,
-                                        refreshKey = canvasRevisions[block.canvasId] ?: 0,
+                                        refreshKey = (canvasRevisions[block.canvasId] ?: 0) + state.syncReloadGeneration,
                                         clockMs = System::currentTimeMillis,
                                     )
                                 },
@@ -393,6 +444,23 @@ private fun SketchfyDesktopShell(
         ShortcutsHelpPanel(
             isOpen = state.isHelpOpen,
             onDismiss = { controller.closeHelp() },
+        )
+
+        SyncSettingsModal(
+            isOpen = state.isSettingsOpen,
+            syncState = state.syncState,
+            loadInitialConfig = { controller.loadEditableOAuthConfig() },
+            onSaveCredentials = { clientId, clientSecret ->
+                controller.saveOAuthConfig(clientId, clientSecret)
+            },
+            onSignIn = { clientId, clientSecret ->
+                if (clientId.isBlank() || controller.saveOAuthConfig(clientId, clientSecret)) {
+                    controller.signInWithGoogle()
+                }
+            },
+            onSignOut = { controller.signOut() },
+            onSyncNow = { controller.syncNow() },
+            onDismiss = { controller.closeSettings() },
         )
 
         state.toastMessage?.let { message ->

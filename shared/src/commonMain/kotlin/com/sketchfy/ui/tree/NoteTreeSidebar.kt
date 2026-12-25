@@ -59,6 +59,9 @@ fun NoteTreeSidebar(
     onSyncNow: () -> Unit,
     onToggleExpand: (NoteId) -> Unit = {},
     allNotes: List<Note> = nodes.map { it.note },
+    syncStatusLabel: String? = null,
+    syncStatusColor: Color = CatppuccinMocha.Blue,
+    onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var collapsed by remember { mutableStateOf(false) }
@@ -83,7 +86,9 @@ fun NoteTreeSidebar(
                 onOpenGraph = onOpenGraph,
                 onOpenTrash = onOpenTrash,
                 onOpenHelp = onOpenHelp,
+                onOpenSettings = onOpenSettings,
                 onSyncNow = onSyncNow,
+                syncStatusColor = syncStatusColor,
             )
         } else {
             LazyColumn(
@@ -114,7 +119,10 @@ fun NoteTreeSidebar(
                 onOpenGraph = onOpenGraph,
                 onOpenTrash = onOpenTrash,
                 onOpenHelp = onOpenHelp,
+                onOpenSettings = onOpenSettings,
                 onSyncNow = onSyncNow,
+                syncStatusLabel = syncStatusLabel,
+                syncStatusColor = syncStatusColor,
             )
         }
     }
@@ -354,7 +362,10 @@ private fun SidebarFooter(
     onOpenGraph: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenHelp: () -> Unit,
+    onOpenSettings: (() -> Unit)?,
     onSyncNow: () -> Unit,
+    syncStatusLabel: String?,
+    syncStatusColor: Color,
 ) {
     Column(
         modifier = Modifier
@@ -369,7 +380,60 @@ private fun SidebarFooter(
             onClick = onOpenTrash,
         )
         FooterRowButton(label = "? Shortcuts", onClick = onOpenHelp)
-        FooterRowButton(label = "Sync", accentColor = CatppuccinMocha.Blue, onClick = onSyncNow)
+        if (onOpenSettings != null) {
+            FooterRowButton(label = "Settings", onClick = onOpenSettings)
+        }
+        SyncFooterRowButton(
+            statusLabel = syncStatusLabel,
+            statusColor = syncStatusColor,
+            onClick = onSyncNow,
+        )
+    }
+}
+
+@Composable
+private fun SyncFooterRowButton(
+    statusLabel: String?,
+    statusColor: Color,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (isHovered) CatppuccinMocha.Surface0 else Color.Transparent)
+            .hoverable(interactionSource)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = "Sync",
+            style = MaterialTheme.typography.bodySmall,
+            color = statusColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!statusLabel.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(statusColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -378,7 +442,9 @@ private fun CollapsedFooter(
     onOpenGraph: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenHelp: () -> Unit,
+    onOpenSettings: (() -> Unit)?,
     onSyncNow: () -> Unit,
+    syncStatusColor: Color,
 ) {
     Column(
         modifier = Modifier
@@ -390,7 +456,10 @@ private fun CollapsedFooter(
         SmallIconButton(label = "◎", contentColor = CatppuccinMocha.Subtext0, onClick = onOpenGraph)
         SmallIconButton(label = "⌫", contentColor = CatppuccinMocha.Subtext0, onClick = onOpenTrash)
         SmallIconButton(label = "?", contentColor = CatppuccinMocha.Subtext0, onClick = onOpenHelp)
-        SmallIconButton(label = "↻", contentColor = CatppuccinMocha.Blue, onClick = onSyncNow)
+        if (onOpenSettings != null) {
+            SmallIconButton(label = "⚙", contentColor = CatppuccinMocha.Subtext0, onClick = onOpenSettings)
+        }
+        SmallIconButton(label = "↻", contentColor = syncStatusColor, onClick = onSyncNow)
     }
 }
 

@@ -2,6 +2,7 @@ package com.sketchfy.desktop
 
 import com.sketchfy.data.BacklinkRecord
 import com.sketchfy.data.ImageAssetStore
+import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.data.ResolvedLink
 import com.sketchfy.data.SearchHit
@@ -14,20 +15,69 @@ import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
 import com.sketchfy.graph.RawNoteEdge
+import com.sketchfy.sync.DriveSyncEngine
+import com.sketchfy.sync.DriveTransport
+import com.sketchfy.sync.GoogleOAuthConfig
+import com.sketchfy.sync.OAuthTokens
+import com.sketchfy.sync.SyncResult
+import com.sketchfy.sync.TokenStore
 import com.sketchfy.ui.editor.BlockEditorReducer
 import com.sketchfy.ui.editor.BlockEditorState
 import com.sketchfy.ui.editor.EditorAction
 import com.sketchfy.ui.editor.ImageImportService
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+private const val DEFAULT_SYNC_DEBOUNCE_MS = 4_000L
 
 enum class WorkspaceView {
     EDITOR,
     TRASH,
     GRAPH,
 }
+
+enum class SyncStatusKind {
+    SIGNED_OUT,
+    IDLE,
+    SYNCING,
+    SYNCED,
+    AUTH_REQUIRED,
+    ERROR,
+}
+
+data class DesktopSyncState(
+    val status: SyncStatusKind = SyncStatusKind.SIGNED_OUT,
+    val isConfigured: Boolean = false,
+    val isSignedIn: Boolean = false,
+    val isSigningIn: Boolean = false,
+    val statusMessage: String = "Not connected",
+    val lastSyncedAtEpochMs: Long? = null,
+    val savedClientId: String = "",
+    val hasSavedClientSecret: Boolean = false,
+)
+
+data class DesktopSyncDependencies(
+    val inkCanvasStore: InkCanvasStore,
+    val tokenStore: TokenStore,
+    val loadOAuthConfig: () -> GoogleOAuthConfig?,
+    val saveOAuthConfig: (GoogleOAuthConfig) -> Unit,
+    val transportFactory: (GoogleOAuthConfig) -> DriveTransport,
+    val signInWithBrowser: suspend (GoogleOAuthConfig) -> Result<OAuthTokens>,
+    val debounceMs: Long = DEFAULT_SYNC_DEBOUNCE_MS,
+    val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+)
 
 data class DesktopWorkspaceState(
     val activeNotes: List<Note> = emptyList(),
@@ -41,6 +91,9 @@ data class DesktopWorkspaceState(
     val searchQuery: String = "",
     val searchHits: List<SearchHit> = emptyList(),
     val isHelpOpen: Boolean = false,
+    val isSettingsOpen: Boolean = false,
+    val syncState: DesktopSyncState = DesktopSyncState(),
+    val syncReloadGeneration: Int = 0,
     val toastMessage: String? = null,
 )
 
@@ -52,12 +105,21 @@ class DesktopWorkspaceController(
     private val newNoteId: () -> NoteId = NoteId::new,
     private val newBlockId: () -> BlockId = BlockId::new,
     private val newCanvasId: () -> CanvasId = CanvasId::new,
+    private val syncDependencies: DesktopSyncDependencies? = null,
 ) {
     private val _state = MutableStateFlow(DesktopWorkspaceState())
     val state: StateFlow<DesktopWorkspaceState> = _state.asStateFlow()
 
+    private val syncScope = CoroutineScope(
+        SupervisorJob() + (syncDependencies?.ioDispatcher ?: Dispatchers.IO),
+    )
+    private val syncMutex = Mutex()
+    private val debounceLock = Any()
+    private var debounceJob: Job? = null
+
     init {
         loadInitialWorkspace()
+        refreshSyncAuthState()
     }
 
     fun dispatchEditorAction(action: EditorAction) {
@@ -109,7 +171,10 @@ class DesktopWorkspaceController(
             )
         }
 
-        noteToPersist?.let { repository.saveNote(it) }
+        noteToPersist?.let {
+            repository.saveNote(it)
+            scheduleDebouncedSync()
+        }
         activeNoteIdForBacklinks?.let { refreshBacklinks(it) }
     }
 
@@ -185,6 +250,7 @@ class DesktopWorkspaceController(
             updatedAtEpochMs = now,
         )
         repository.saveNote(note)
+        scheduleDebouncedSync()
 
         val updatedActive = repository.listActiveNotes()
         val ancestors = collectAncestorIds(updatedActive, note.id)
@@ -233,6 +299,7 @@ class DesktopWorkspaceController(
                         editorState = refreshedEditor,
                     )
                 }
+                scheduleDebouncedSync()
             },
             onFailure = { error ->
                 showToast(error.message ?: "Could not move note")
@@ -272,6 +339,7 @@ class DesktopWorkspaceController(
             )
         }
         activeNoteId?.let { refreshBacklinks(it) }
+        scheduleDebouncedSync()
     }
 
     fun restoreNote(noteId: NoteId) {
@@ -301,6 +369,7 @@ class DesktopWorkspaceController(
             )
         }
         activeNoteId?.let { refreshBacklinks(it) }
+        scheduleDebouncedSync()
     }
 
     fun purgeNote(noteId: NoteId) {
@@ -315,6 +384,7 @@ class DesktopWorkspaceController(
                 activeLinkEdges = activeLinkEdges,
             )
         }
+        scheduleDebouncedSync()
     }
 
     fun openTrash() {
@@ -325,6 +395,7 @@ class DesktopWorkspaceController(
                 activeView = WorkspaceView.TRASH,
                 isQuickSearchOpen = false,
                 isHelpOpen = false,
+                isSettingsOpen = false,
             )
         }
     }
@@ -339,6 +410,7 @@ class DesktopWorkspaceController(
             current.copy(
                 isQuickSearchOpen = opening,
                 isHelpOpen = if (opening) false else current.isHelpOpen,
+                isSettingsOpen = if (opening) false else current.isSettingsOpen,
                 searchQuery = if (opening) "" else current.searchQuery,
                 searchHits = if (opening) emptyList() else current.searchHits,
             )
@@ -365,11 +437,20 @@ class DesktopWorkspaceController(
     }
 
     fun openHelp() {
-        _state.update { it.copy(isHelpOpen = true, isQuickSearchOpen = false) }
+        _state.update { it.copy(isHelpOpen = true, isQuickSearchOpen = false, isSettingsOpen = false) }
     }
 
     fun closeHelp() {
         _state.update { it.copy(isHelpOpen = false) }
+    }
+
+    fun openSettings() {
+        refreshSyncAuthState()
+        _state.update { it.copy(isSettingsOpen = true, isQuickSearchOpen = false, isHelpOpen = false) }
+    }
+
+    fun closeSettings() {
+        _state.update { it.copy(isSettingsOpen = false) }
     }
 
     fun openGraph() {
@@ -382,6 +463,7 @@ class DesktopWorkspaceController(
                 activeView = WorkspaceView.GRAPH,
                 isQuickSearchOpen = false,
                 isHelpOpen = false,
+                isSettingsOpen = false,
             )
         }
     }
@@ -390,8 +472,378 @@ class DesktopWorkspaceController(
         _state.update { it.copy(activeView = WorkspaceView.EDITOR) }
     }
 
-    fun syncNowPlaceholder() {
-        showToast("Cloud Sync arrives in Plan 5")
+    fun loadEditableOAuthConfig(): GoogleOAuthConfig? =
+        syncDependencies?.loadOAuthConfig?.invoke()
+
+    fun saveOAuthConfig(clientId: String, clientSecret: String): Boolean {
+        val deps = syncDependencies ?: run {
+            showToast("Sync storage is not configured")
+            return false
+        }
+        val trimmedId = clientId.trim()
+        if (trimmedId.isEmpty()) {
+            _state.update { current ->
+                current.copy(
+                    syncState = current.syncState.copy(
+                        status = SyncStatusKind.ERROR,
+                        statusMessage = "Client ID cannot be empty",
+                    ),
+                )
+            }
+            return false
+        }
+        val trimmedSecret = clientSecret.trim().takeIf { it.isNotEmpty() }
+        return try {
+            deps.saveOAuthConfig(GoogleOAuthConfig(clientId = trimmedId, clientSecret = trimmedSecret))
+            val isSignedIn = deps.tokenStore.load() != null
+            _state.update { current ->
+                current.copy(
+                    syncState = current.syncState.copy(
+                        isConfigured = true,
+                        isSignedIn = isSignedIn,
+                        savedClientId = trimmedId,
+                        hasSavedClientSecret = trimmedSecret != null,
+                        status = if (isSignedIn) SyncStatusKind.IDLE else SyncStatusKind.SIGNED_OUT,
+                        statusMessage = if (isSignedIn) {
+                            "Credentials saved (encrypted)"
+                        } else {
+                            "Credentials saved. Click Sign in with Google."
+                        },
+                    ),
+                )
+            }
+            true
+        } catch (e: Throwable) {
+            _state.update { current ->
+                current.copy(
+                    syncState = current.syncState.copy(
+                        status = SyncStatusKind.ERROR,
+                        statusMessage = "Failed to save credentials: ${e.message ?: e::class.simpleName}",
+                    ),
+                )
+            }
+            false
+        }
+    }
+
+    fun signInWithGoogle(): Job? {
+        val deps = syncDependencies ?: run {
+            showToast("Sync is not available")
+            return null
+        }
+        if (_state.value.syncState.isSigningIn) return null
+        val config = deps.loadOAuthConfig()
+        if (config == null || config.clientId.isBlank()) {
+            _state.update { current ->
+                current.copy(
+                    syncState = current.syncState.copy(
+                        status = SyncStatusKind.ERROR,
+                        statusMessage = "Save your Google Desktop Client ID first",
+                    ),
+                )
+            }
+            return null
+        }
+
+        _state.update { current ->
+            current.copy(
+                syncState = current.syncState.copy(
+                    isSigningIn = true,
+                    status = SyncStatusKind.SYNCING,
+                    statusMessage = "Complete Google sign-in in your browser…",
+                ),
+            )
+        }
+
+        return syncScope.launch {
+            val result = deps.signInWithBrowser(config)
+            result.fold(
+                onSuccess = { tokens ->
+                    deps.tokenStore.save(tokens)
+                    _state.update { current ->
+                        current.copy(
+                            syncState = current.syncState.copy(
+                                isSigningIn = false,
+                                isSignedIn = true,
+                                isConfigured = true,
+                                status = SyncStatusKind.IDLE,
+                                statusMessage = "Signed in. Starting sync…",
+                            ),
+                        )
+                    }
+                    syncMutex.withLock {
+                        runSyncLocked(isBackground = false)
+                    }
+                },
+                onFailure = { error ->
+                    _state.update { current ->
+                        current.copy(
+                            syncState = current.syncState.copy(
+                                isSigningIn = false,
+                                status = SyncStatusKind.ERROR,
+                                statusMessage = error.message ?: "Google sign-in failed",
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun signOut() {
+        val deps = syncDependencies ?: return
+        cancelPendingDebouncedSync()
+        deps.tokenStore.clear()
+        val config = deps.loadOAuthConfig()
+        _state.update { current ->
+            current.copy(
+                syncState = current.syncState.copy(
+                    isSignedIn = false,
+                    isSigningIn = false,
+                    isConfigured = config != null,
+                    status = SyncStatusKind.SIGNED_OUT,
+                    statusMessage = "Signed out",
+                    lastSyncedAtEpochMs = null,
+                ),
+            )
+        }
+        showToast("Signed out of Google Drive")
+    }
+
+    fun syncNow(isBackground: Boolean = false): Job {
+        if (!isBackground) {
+            cancelPendingDebouncedSync()
+        }
+        return syncScope.launch {
+            syncNowAndAwait(isBackground = isBackground)
+        }
+    }
+
+    suspend fun syncNowAndAwait(isBackground: Boolean = false): SyncResult? =
+        syncMutex.withLock {
+            runSyncLocked(isBackground = isBackground)
+        }
+
+    fun notifyLocalMutation() {
+        scheduleDebouncedSync()
+    }
+
+    fun close() {
+        cancelPendingDebouncedSync()
+        syncScope.cancel()
+    }
+
+    private fun refreshSyncAuthState() {
+        val deps = syncDependencies ?: return
+        val config = deps.loadOAuthConfig()
+        val hasTokens = deps.tokenStore.load() != null
+        _state.update { current ->
+            val prev = current.syncState
+            val status = when {
+                prev.isSigningIn -> prev.status
+                prev.status == SyncStatusKind.SYNCING -> SyncStatusKind.SYNCING
+                config == null || !hasTokens -> SyncStatusKind.SIGNED_OUT
+                prev.status == SyncStatusKind.SYNCED -> SyncStatusKind.SYNCED
+                prev.status == SyncStatusKind.AUTH_REQUIRED -> SyncStatusKind.AUTH_REQUIRED
+                prev.status == SyncStatusKind.ERROR -> SyncStatusKind.ERROR
+                else -> SyncStatusKind.IDLE
+            }
+            val statusMessage = when {
+                prev.isSigningIn || prev.status == SyncStatusKind.SYNCING -> prev.statusMessage
+                config == null -> "Paste your Google Desktop Client ID & Secret to enable sync"
+                !hasTokens -> "Credentials saved. Sign in with Google to sync."
+                prev.status == SyncStatusKind.SYNCED ||
+                    prev.status == SyncStatusKind.ERROR ||
+                    prev.status == SyncStatusKind.AUTH_REQUIRED -> prev.statusMessage
+                else -> "Connected to Google Drive"
+            }
+            current.copy(
+                syncState = prev.copy(
+                    status = status,
+                    isConfigured = config != null,
+                    isSignedIn = hasTokens,
+                    statusMessage = statusMessage,
+                    savedClientId = config?.clientId.orEmpty(),
+                    hasSavedClientSecret = !config?.clientSecret.isNullOrBlank(),
+                ),
+            )
+        }
+    }
+
+    private fun scheduleDebouncedSync() {
+        val deps = syncDependencies ?: return
+        val currentSync = _state.value.syncState
+        if (!currentSync.isSignedIn || !currentSync.isConfigured) return
+        synchronized(debounceLock) {
+            debounceJob?.cancel()
+            debounceJob = syncScope.launch {
+                delay(deps.debounceMs)
+                syncMutex.withLock {
+                    runSyncLocked(isBackground = true)
+                }
+            }
+        }
+    }
+
+    private fun cancelPendingDebouncedSync() {
+        synchronized(debounceLock) {
+            debounceJob?.cancel()
+            debounceJob = null
+        }
+    }
+
+    private suspend fun runSyncLocked(isBackground: Boolean): SyncResult? {
+        val deps = syncDependencies ?: run {
+            if (!isBackground) {
+                openSettings()
+            }
+            return null
+        }
+        val config = deps.loadOAuthConfig()
+        val hasTokens = deps.tokenStore.load() != null
+        if (config == null || !hasTokens) {
+            _state.update { current ->
+                current.copy(
+                    syncState = current.syncState.copy(
+                        isConfigured = config != null,
+                        isSignedIn = hasTokens,
+                        status = SyncStatusKind.SIGNED_OUT,
+                        statusMessage = if (config == null) {
+                            "Configure Google OAuth credentials in Settings"
+                        } else {
+                            "Sign in with Google to sync"
+                        },
+                    ),
+                )
+            }
+            if (!isBackground) {
+                openSettings()
+            }
+            return SyncResult.AuthRequired
+        }
+
+        _state.update { current ->
+            current.copy(
+                syncState = current.syncState.copy(
+                    status = SyncStatusKind.SYNCING,
+                    statusMessage = "Syncing with Google Drive…",
+                ),
+            )
+        }
+
+        val engine = DriveSyncEngine(
+            repo = repository,
+            inkStore = deps.inkCanvasStore,
+            imageStore = imageAssetStore,
+            transport = deps.transportFactory(config),
+            tokens = deps.tokenStore,
+        )
+        val result = engine.syncNow()
+
+        when (result) {
+            is SyncResult.Success -> {
+                if (result.pulled > 0) {
+                    reloadWorkspaceFromRepository()
+                }
+                val summary = formatSyncSummary(result)
+                _state.update { current ->
+                    current.copy(
+                        syncState = current.syncState.copy(
+                            status = SyncStatusKind.SYNCED,
+                            isSignedIn = true,
+                            statusMessage = summary,
+                            lastSyncedAtEpochMs = clock(),
+                        ),
+                    )
+                }
+                if (!isBackground) {
+                    showToast(summary)
+                } else if (result.conflicts > 0) {
+                    showToast("Synced with ${result.conflicts} conflict copy${if (result.conflicts == 1) "" else "ies"}")
+                }
+            }
+            SyncResult.AuthRequired -> {
+                _state.update { current ->
+                    current.copy(
+                        syncState = current.syncState.copy(
+                            status = SyncStatusKind.AUTH_REQUIRED,
+                            isSignedIn = deps.tokenStore.load() != null,
+                            statusMessage = "Google sign-in expired. Please sign in again.",
+                        ),
+                    )
+                }
+                if (!isBackground) {
+                    showToast("Google Drive sign-in required")
+                }
+            }
+            is SyncResult.NetworkError -> {
+                _state.update { current ->
+                    current.copy(
+                        syncState = current.syncState.copy(
+                            status = SyncStatusKind.ERROR,
+                            statusMessage = result.message,
+                        ),
+                    )
+                }
+                if (!isBackground) {
+                    showToast("Sync failed: ${result.message}")
+                }
+            }
+        }
+        return result
+    }
+
+    private fun reloadWorkspaceFromRepository() {
+        val activeNotes = repository.listActiveNotes()
+        val trashedNotes = repository.listTrashedNotes()
+        val activeLinkEdges = loadActiveLinkEdges()
+
+        var activeNoteId: NoteId? = null
+        _state.update { current ->
+            activeNoteId = null
+            val currentEditor = current.editorState
+            val refreshedActive = currentEditor?.let { editor ->
+                activeNotes.firstOrNull { it.id == editor.note.id }
+            }
+            val nextEditor = when {
+                currentEditor != null && refreshedActive != null -> {
+                    if (refreshedActive == currentEditor.note) {
+                        currentEditor
+                    } else {
+                        val validFocus = currentEditor.focusedBlockId?.takeIf { fid ->
+                            refreshedActive.blocks.any { it.id == fid }
+                        }
+                        currentEditor.copy(
+                            note = refreshedActive,
+                            focusedBlockId = validFocus,
+                        )
+                    }
+                }
+                else -> activeNotes.firstOrNull()?.let { fallback ->
+                    BlockEditorState(
+                        note = fallback,
+                        focusedBlockId = null,
+                    )
+                }
+            }
+            activeNoteId = nextEditor?.note?.id
+            current.copy(
+                activeNotes = activeNotes,
+                trashedNotes = trashedNotes,
+                activeLinkEdges = activeLinkEdges,
+                editorState = nextEditor,
+                backlinks = if (activeNoteId == null) emptyList() else current.backlinks,
+                syncReloadGeneration = current.syncReloadGeneration + 1,
+            )
+        }
+        activeNoteId?.let { refreshBacklinks(it) }
+    }
+
+    private fun formatSyncSummary(result: SyncResult.Success): String = when {
+        result.pushed == 0 && result.pulled == 0 -> "Up to date"
+        result.conflicts > 0 ->
+            "Synced (↑${result.pushed} ↓${result.pulled}, ${result.conflicts} conflict${if (result.conflicts == 1) "" else "s"})"
+        else -> "Synced (↑${result.pushed} ↓${result.pulled})"
     }
 
     fun showToast(message: String) {
