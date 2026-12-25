@@ -12,6 +12,7 @@ kotlin {
             implementation(project(":shared"))
             implementation(libs.compose.ui)
             implementation(libs.compose.foundation)
+            runtimeOnly(libs.kotlinx.coroutines.swing)
         }
         jvmTest.dependencies {
             implementation(kotlin("test"))
@@ -21,6 +22,19 @@ kotlin {
 
 tasks.withType<Test> {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+tasks.register<JavaExec>("runStylusSpike") {
+    group = "application"
+    description = "Runs the Milestone 0 dark-paper Win32 stylus spike window."
+    mainClass.set("com.sketchfy.desktop.spike.StylusSpikeAppKt")
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+
+    val jvmCompilation = kotlin.jvm().compilations.getByName("main")
+    classpath(
+        jvmCompilation.output.allOutputs,
+        jvmCompilation.runtimeDependencyFiles,
+    )
 }
 
 compose.desktop {
