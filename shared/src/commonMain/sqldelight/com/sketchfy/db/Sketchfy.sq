@@ -126,6 +126,15 @@ VALUES (?, ?, ?)
 ON CONFLICT(entity_type, entity_id) DO UPDATE SET
     updated_at = excluded.updated_at;
 
+selectAllSyncDirty:
+SELECT entity_type, entity_id, updated_at
+FROM sync_dirty
+ORDER BY updated_at ASC, entity_type ASC, entity_id ASC;
+
+deleteSyncDirtyIfUnchanged:
+DELETE FROM sync_dirty
+WHERE entity_type = ? AND entity_id = ? AND updated_at = ?;
+
 selectSyncState:
 SELECT value FROM sync_state WHERE key = ?;
 
@@ -134,3 +143,6 @@ INSERT INTO sync_state(key, value)
 VALUES (?, ?)
 ON CONFLICT(key) DO UPDATE SET
     value = excluded.value;
+
+deleteSyncState:
+DELETE FROM sync_state WHERE key = ?;

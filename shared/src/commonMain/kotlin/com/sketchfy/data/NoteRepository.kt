@@ -33,6 +33,12 @@ data class ResolvedLink(
     val isResolved: Boolean,
 )
 
+data class SyncDirtyEntry(
+    val entityType: String,
+    val entityId: String,
+    val updatedAtEpochMs: Long,
+)
+
 class NoteRepository(
     private val db: SketchfyDatabase,
     private val clock: () -> Long,
@@ -158,7 +164,7 @@ class NoteRepository(
         }
     }
 
-    fun purgeNote(id: NoteId) {
+    fun purgeNote(id: NoteId, markDirty: Boolean = true) {
         db.transaction {
             val now = clock()
             val toPurge = mutableListOf(id)
@@ -181,7 +187,9 @@ class NoteRepository(
                             updated_at = now,
                             id = childId,
                         )
-                        markNoteDirty(NoteId(childId), now)
+                        if (markDirty) {
+                            markNoteDirty(NoteId(childId), now)
+                        }
                     }
                 }
             }
@@ -190,7 +198,9 @@ class NoteRepository(
                 queries.deleteFtsForNote(purgeId.value)
                 queries.deleteLinksForSource(purgeId.value)
                 queries.deleteNoteById(purgeId.value)
-                markNoteDirty(purgeId, now)
+                if (markDirty) {
+                    markNoteDirty(purgeId, now)
+                }
             }
         }
     }
@@ -239,6 +249,42 @@ class NoteRepository(
             title = "${targetNote.title} › ${heading.text}",
             isResolved = true,
         )
+    }
+
+    fun listDirtyEntries(): List<SyncDirtyEntry> =
+        queries.selectAllSyncDirty().executeAsList().map { row ->
+            SyncDirtyEntry(
+                entityType = row.entity_type,
+                entityId = row.entity_id,
+                updatedAtEpochMs = row.updated_at,
+            )
+        }
+
+    fun markEntityDirty(entityType: String, entityId: String, timestamp: Long = clock()) {
+        queries.upsertSyncDirty(
+            entity_type = entityType,
+            entity_id = entityId,
+            updated_at = timestamp,
+        )
+    }
+
+    fun clearDirtyEntryIfUnchanged(entityType: String, entityId: String, expectedUpdatedAtMs: Long) {
+        queries.deleteSyncDirtyIfUnchanged(
+            entity_type = entityType,
+            entity_id = entityId,
+            updated_at = expectedUpdatedAtMs,
+        )
+    }
+
+    fun getSyncState(key: String): String? =
+        queries.selectSyncState(key).executeAsOneOrNull()
+
+    fun setSyncState(key: String, value: String) {
+        queries.upsertSyncState(key = key, value_ = value)
+    }
+
+    fun deleteSyncState(key: String) {
+        queries.deleteSyncState(key)
     }
 
     private fun isDescendant(candidateAncestor: NoteId, startNode: NoteId): Boolean {

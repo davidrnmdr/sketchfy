@@ -12,5 +12,7 @@ interface InkCanvasStore {
 
 interface ImageAssetStore {
     fun save(imageId: ImageId, ext: String, bytes: ByteArray): String
+    fun save(imageId: ImageId, ext: String, bytes: ByteArray, markDirty: Boolean): String =
+        save(imageId, ext, bytes)
     fun loadBytes(imageId: ImageId, ext: String): ByteArray?
 }

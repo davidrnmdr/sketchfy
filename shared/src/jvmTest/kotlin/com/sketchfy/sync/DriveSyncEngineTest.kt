@@ -1,0 +1,669 @@
+package com.sketchfy.sync
+
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.sketchfy.data.JvmImageAssetStore
+import com.sketchfy.data.JvmInkCanvasStore
+import com.sketchfy.data.NoteRepository
+import com.sketchfy.db.SketchfyDatabase
+import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.CanvasId
+import com.sketchfy.domain.model.ImageBlock
+import com.sketchfy.domain.model.ImageId
+import com.sketchfy.domain.model.InkCanvasBlock
+import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.Note
+import com.sketchfy.domain.model.NoteId
+import com.sketchfy.domain.model.PaperBackground
+import com.sketchfy.domain.model.SketchfyJson
+import com.sketchfy.domain.model.Stroke
+import com.sketchfy.domain.model.StrokeId
+import com.sketchfy.domain.model.StrokePoint
+import com.sketchfy.domain.model.StrokeTool
+import com.sketchfy.domain.model.TextBlock
+import com.sketchfy.domain.model.TextStyle
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class DriveSyncEngineTest {
+
+    private lateinit var tempRoot: Path
+    private val openDrivers = mutableListOf<JdbcSqliteDriver>()
+
+    @BeforeTest
+    fun setUp() {
+        tempRoot = Files.createTempDirectory("sketchfy-sync-test")
+    }
+
+    @AfterTest
+    fun tearDown() {
+        for (driver in openDrivers) {
+            try {
+                driver.close()
+            } catch (_: Throwable) {
+                // Ignore cleanup failure in test teardown
+            }
+        }
+        openDrivers.clear()
+        tempRoot.toFile().deleteRecursively()
+    }
+
+    @Test
+    fun initialTwoDeviceBootstrapSyncTransfersNotesInkAndImagesAndCachesFolders() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        val pngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47,
+            0x0D, 0x0A, 0x1A, 0x0A,
+            0x01, 0x02, 0x03,
+        )
+        val canvasId = CanvasId("c-1")
+        val imageId = ImageId("img-1")
+        val noteId = NoteId("n-1")
+
+        val canvas = sampleCanvas(canvasId, listOf(sampleStroke("s-1")), updatedAt = 1_000L)
+        deviceA.inkStore.save(canvas)
+        deviceA.imageStore.save(imageId, "png", pngBytes)
+        deviceA.repo.saveNote(
+            Note(
+                id = noteId,
+                parentNoteId = null,
+                title = "Physics",
+                sortOrder = 0.0,
+                blocks = listOf(
+                    TextBlock(BlockId("b-1"), TextStyle.PARAGRAPH, 1_000L, "Initial paragraph"),
+                    InkCanvasBlock(BlockId("b-ink"), 1_000L, canvasId),
+                    ImageBlock(BlockId("b-img"), 1_000L, imageId, "image/png", 100, 80, "Diagram"),
+                ),
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+            ),
+        )
+
+        val pushResult = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(3, pushResult.pushed)
+        assertEquals(0, pushResult.pulled)
+        assertEquals(0, pushResult.conflicts)
+        assertTrue(deviceA.repo.listDirtyEntries().isEmpty())
+
+        // Verify all 4 Drive folders were bootstrapped and cached
+        assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_ROOT))
+        assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_NOTES))
+        assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_INK))
+        assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_IMAGES))
+        assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_CONFLICTS))
+
+        // Fresh Device B bootstraps via listFiles + startPageToken
+        val pullResult = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(0, pullResult.pushed)
+        assertEquals(3, pullResult.pulled)
+        assertEquals(0, pullResult.conflicts)
+
+        assertEquals("Physics", deviceB.repo.getNote(noteId)?.title)
+        assertEquals(canvas, deviceB.inkStore.load(canvasId))
+        assertContentEquals(pngBytes, deviceB.imageStore.loadBytes(imageId, "png"))
+        assertTrue(deviceB.repo.listDirtyEntries().isEmpty())
+
+        // Subsequent sync is an idempotent no-op
+        val noop = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(SyncResult.Success(pushed = 0, pulled = 0, conflicts = 0), noop)
+    }
+
+    @Test
+    fun textEditOnDeviceAAndInkDrawingOnDeviceBMergeCleanlyWithZeroConflicts() = runBlocking {
+        // Review Focus #2
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("android", drive)
+        val deviceB = createDevice("windows", drive)
+
+        val noteId = NoteId("n-1")
+        val canvasId = CanvasId("c-1")
+        val initialStroke = sampleStroke("s-0")
+        val initialCanvas = sampleCanvas(canvasId, listOf(initialStroke), updatedAt = 1_000L)
+        val initialNote = Note(
+            id = noteId,
+            parentNoteId = null,
+            title = "Linear Algebra",
+            sortOrder = 0.0,
+            blocks = listOf(
+                TextBlock(BlockId("b-text"), TextStyle.PARAGRAPH, 1_000L, "Original text"),
+                InkCanvasBlock(BlockId("b-ink"), 1_000L, canvasId),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+        )
+
+        deviceA.inkStore.save(initialCanvas)
+        deviceA.repo.saveNote(initialNote)
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+
+        // Device A (Android) edits text on Note 1 and pushes
+        deviceA.nowMs = 2_000L
+        val editedNote = initialNote.copy(
+            blocks = listOf(
+                TextBlock(BlockId("b-text"), TextStyle.PARAGRAPH, 2_000L, "Edited on Android"),
+                InkCanvasBlock(BlockId("b-ink"), 1_000L, canvasId),
+            ),
+            updatedAtEpochMs = 2_000L,
+        )
+        deviceA.repo.saveNote(editedNote)
+        val pushA = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(1, pushA.pushed)
+        assertEquals(0, pushA.conflicts)
+
+        // Device B (Windows) draws a new stroke on Ink Canvas c-1 inside Note 1 and syncs
+        deviceB.nowMs = 2_100L
+        val newStroke = sampleStroke("s-windows-1", xOffset = 50f)
+        val drawnCanvas = initialCanvas.copy(
+            strokes = listOf(initialStroke, newStroke),
+            updatedAtEpochMs = 2_100L,
+        )
+        deviceB.inkStore.save(drawnCanvas)
+        val syncB = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, syncB.pulled)
+        assertEquals(1, syncB.pushed)
+        assertEquals(0, syncB.conflicts)
+
+        // Device A syncs to pull Device B's ink strokes
+        val syncA2 = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(1, syncA2.pulled)
+        assertEquals(0, syncA2.pushed)
+        assertEquals(0, syncA2.conflicts)
+
+        // Both devices now have both the edited text and the new strokes
+        val textA = assertIs<TextBlock>(deviceA.repo.getNote(noteId)!!.blocks[0]).text
+        val textB = assertIs<TextBlock>(deviceB.repo.getNote(noteId)!!.blocks[0]).text
+        assertEquals("Edited on Android", textA)
+        assertEquals("Edited on Android", textB)
+
+        val strokesA = deviceA.inkStore.load(canvasId)!!.strokes.map { it.id }
+        val strokesB = deviceB.inkStore.load(canvasId)!!.strokes.map { it.id }
+        assertEquals(listOf(StrokeId("s-0"), StrokeId("s-windows-1")), strokesA)
+        assertEquals(listOf(StrokeId("s-0"), StrokeId("s-windows-1")), strokesB)
+    }
+
+    @Test
+    fun concurrentSameBlockEditProducesConflictCopyAndPushesMergedNoteBack() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        val noteId = NoteId("n-conflict")
+        val baseNote = Note(
+            id = noteId,
+            parentNoteId = null,
+            title = "Shared Note",
+            sortOrder = 0.0,
+            blocks = listOf(
+                TextBlock(BlockId("b-1"), TextStyle.PARAGRAPH, 1_000L, "Base"),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+        )
+        deviceA.repo.saveNote(baseNote)
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+
+        // Both edit b-1 offline
+        deviceA.nowMs = 2_000L
+        deviceA.repo.saveNote(
+            baseNote.copy(
+                blocks = listOf(TextBlock(BlockId("b-1"), TextStyle.PARAGRAPH, 2_000L, "Device A edit")),
+                updatedAtEpochMs = 2_000L,
+            ),
+        )
+        deviceB.nowMs = 2_500L
+        deviceB.repo.saveNote(
+            baseNote.copy(
+                blocks = listOf(TextBlock(BlockId("b-1"), TextStyle.PARAGRAPH, 2_500L, "Device B edit")),
+                updatedAtEpochMs = 2_500L,
+            ),
+        )
+
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        // Device B pulls A's note, merges with conflict copy, and pushes merged result back
+        val syncB = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, syncB.conflicts)
+        assertEquals(1, syncB.pushed)
+
+        // Device A syncs and receives the merged note with conflict copy
+        val syncA2 = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(0, syncA2.conflicts)
+        assertEquals(1, syncA2.pulled)
+
+        val finalA = deviceA.repo.getNote(noteId)!!
+        val finalB = deviceB.repo.getNote(noteId)!!
+        assertEquals(finalB, finalA)
+        assertEquals(2, finalA.blocks.size)
+        assertEquals("Device B edit", assertIs<TextBlock>(finalA.blocks[0]).text)
+        assertEquals("[Conflict Copy] Device A edit", assertIs<TextBlock>(finalA.blocks[1]).text)
+    }
+
+    @Test
+    fun unauthorized401RefreshesAccessTokenPersistsUpdatedTokensAndCompletesSync() = runBlocking {
+        // Review Focus #3 (401 refresh)
+        val drive = FakeDriveTransport()
+        val tokenStore = InMemoryTokenStore(
+            OAuthTokens(
+                accessToken = "expired-access-token",
+                refreshToken = "persisted-refresh-token",
+                expiresAtEpochMs = 5_000L,
+            ),
+        )
+        drive.rejectAccessTokenOnce = "expired-access-token"
+        // Simulate Google omitting refresh_token in the refresh response
+        drive.refreshedTokensToReturn = OAuthTokens(
+            accessToken = "fresh-access-token",
+            refreshToken = "",
+            expiresAtEpochMs = 99_000L,
+        )
+
+        val device = createDevice("device-a", drive, tokenStore = tokenStore)
+        device.repo.saveNote(
+            Note(
+                id = NoteId("n-auth"),
+                parentNoteId = null,
+                title = "Auth Test",
+                sortOrder = 0.0,
+                blocks = emptyList(),
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+            ),
+        )
+
+        val result = assertIs<SyncResult.Success>(device.engine.syncNow())
+        assertEquals(1, result.pushed)
+        assertEquals(1, drive.refreshCalls)
+
+        val persisted = assertNotNull(tokenStore.load())
+        assertEquals("fresh-access-token", persisted.accessToken)
+        assertEquals("persisted-refresh-token", persisted.refreshToken)
+        assertEquals(99_000L, persisted.expiresAtEpochMs)
+    }
+
+    @Test
+    fun missingOrUnrefreshableTokensReturnAuthRequired() = runBlocking {
+        val drive = FakeDriveTransport()
+        val emptyDevice = createDevice("no-tokens", drive, tokenStore = InMemoryTokenStore(null))
+        assertEquals(SyncResult.AuthRequired, emptyDevice.engine.syncNow())
+
+        drive.rejectAccessTokenOnce = "bad-token"
+        drive.failRefreshWithUnauthorized = true
+        val revokedDevice = createDevice(
+            "revoked",
+            drive,
+            tokenStore = InMemoryTokenStore(OAuthTokens("bad-token", "revoked-refresh", 1_000L)),
+        )
+        assertEquals(SyncResult.AuthRequired, revokedDevice.engine.syncNow())
+    }
+
+    @Test
+    fun midPullNetworkDropPreservesStartPageTokenAndLocalDirtyQueue() = runBlocking {
+        // Review Focus #3 (mid-pull network drop)
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        // Initial baseline sync on both devices so Device B has a persisted startPageToken
+        deviceA.repo.saveNote(sampleSimpleNote("n-base", "Base", 1_000L))
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+
+        val tokenBeforeDrop = assertNotNull(deviceB.repo.getSyncState(DriveSyncEngine.KEY_START_PAGE_TOKEN))
+
+        // Device A pushes 2 new notes
+        deviceA.nowMs = 2_000L
+        deviceA.repo.saveNote(sampleSimpleNote("n-remote-1", "Remote 1", 2_000L))
+        deviceA.repo.saveNote(sampleSimpleNote("n-remote-2", "Remote 2", 2_100L))
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        // Device B creates a local dirty note queued to push
+        deviceB.nowMs = 2_200L
+        deviceB.repo.saveNote(sampleSimpleNote("n-local-dirty", "Local Unpushed", 2_200L))
+        val dirtyBefore = deviceB.repo.listDirtyEntries()
+        assertEquals(1, dirtyBefore.size)
+
+        // Inject network drop on the 2nd download during pull
+        drive.failDownloadOnCallNumber = 2
+        val failed = assertIs<SyncResult.NetworkError>(deviceB.engine.syncNow())
+        assertTrue(failed.message.isNotBlank())
+
+        // startPageToken must NOT advance, and local dirty queue must remain intact
+        assertEquals(tokenBeforeDrop, deviceB.repo.getSyncState(DriveSyncEngine.KEY_START_PAGE_TOKEN))
+        assertEquals(dirtyBefore, deviceB.repo.listDirtyEntries())
+
+        // Retry after network recovers: pulls both remote notes, advances token, pushes local note
+        drive.failDownloadOnCallNumber = null
+        val recovered = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, recovered.pushed)
+        assertTrue(recovered.pulled >= 1)
+        assertNotNull(deviceB.repo.getNote(NoteId("n-remote-1")))
+        assertNotNull(deviceB.repo.getNote(NoteId("n-remote-2")))
+        assertTrue(deviceB.repo.listDirtyEntries().isEmpty())
+        assertTrue(deviceB.repo.getSyncState(DriveSyncEngine.KEY_START_PAGE_TOKEN) != tokenBeforeDrop)
+    }
+
+    @Test
+    fun missingRemoteInkFile404DoesNotFailSyncOrCrashNoteLoading() = runBlocking {
+        // Review Focus #4
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        val noteId = NoteId("n-missing-ink")
+        val missingCanvasId = CanvasId("c-missing")
+        val note = Note(
+            id = noteId,
+            parentNoteId = null,
+            title = "Note With Missing Ink",
+            sortOrder = 0.0,
+            blocks = listOf(
+                TextBlock(BlockId("b-1"), TextStyle.PARAGRAPH, 1_000L, "Still readable"),
+                InkCanvasBlock(BlockId("b-ink"), 1_000L, missingCanvasId),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+        )
+
+        // Push note via Device A and also place a dangling ink file entry on Drive whose download throws 404
+        deviceA.repo.saveNote(note)
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        val inkFolderId = drive.ensureFolder("valid-token", "ink", drive.ensureFolder("valid-token", "Sketchfy", null))
+        val danglingInk = drive.uploadFile(
+            accessToken = "valid-token",
+            parentId = inkFolderId,
+            name = "${missingCanvasId.value}.json",
+            mimeType = "application/json",
+            bytes = SketchfyJson.encodeToString(sampleCanvas(missingCanvasId, emptyList(), 1_000L)).encodeToByteArray(),
+        )
+        drive.notFoundFileIds.add(danglingInk.fileId)
+
+        val pullResult = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, pullResult.pulled)
+        assertEquals(0, pullResult.conflicts)
+
+        val loadedNote = assertNotNull(deviceB.repo.getNote(noteId))
+        assertEquals("Note With Missing Ink", loadedNote.title)
+        assertEquals(2, loadedNote.blocks.size)
+        assertNull(deviceB.inkStore.load(missingCanvasId))
+    }
+
+    @Test
+    fun purgedNoteDeletesRemoteFileAndRemovesNoteOnPeerDevice() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        val noteId = NoteId("n-purge")
+        deviceA.repo.saveNote(sampleSimpleNote(noteId.value, "Ephemeral", 1_000L))
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertNotNull(deviceB.repo.getNote(noteId))
+
+        deviceA.nowMs = 2_000L
+        deviceA.repo.purgeNote(noteId)
+        val pushDelete = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(1, pushDelete.pushed)
+        assertTrue(deviceA.repo.listDirtyEntries().isEmpty())
+
+        val pullDelete = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, pullDelete.pulled)
+        assertNull(deviceB.repo.getNote(noteId))
+        assertTrue(deviceB.repo.listDirtyEntries().isEmpty())
+    }
+
+    @Test
+    fun multiPageChangesListPullsAllPagesBeforeAdvancingStartPageToken() = runBlocking<Unit> {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        deviceA.repo.saveNote(sampleSimpleNote("n-0", "Seed", 1_000L))
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+
+        // Push 3 notes from Device A, then force 1 change per page on changes.list
+        deviceA.nowMs = 2_000L
+        deviceA.repo.saveNote(sampleSimpleNote("n-1", "Page 1", 2_000L))
+        deviceA.repo.saveNote(sampleSimpleNote("n-2", "Page 2", 2_100L))
+        deviceA.repo.saveNote(sampleSimpleNote("n-3", "Page 3", 2_200L))
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        drive.maxChangesPerPage = 1
+        val result = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(3, result.pulled)
+        assertNotNull(deviceB.repo.getNote(NoteId("n-1")))
+        assertNotNull(deviceB.repo.getNote(NoteId("n-2")))
+        assertNotNull(deviceB.repo.getNote(NoteId("n-3")))
+    }
+
+    private data class TestDevice(
+        val repo: NoteRepository,
+        val inkStore: JvmInkCanvasStore,
+        val imageStore: JvmImageAssetStore,
+        val tokenStore: InMemoryTokenStore,
+        val engine: DriveSyncEngine,
+        var nowMs: Long = 1_000L,
+    )
+
+    private fun createDevice(
+        name: String,
+        drive: FakeDriveTransport,
+        tokenStore: InMemoryTokenStore = InMemoryTokenStore(
+            OAuthTokens(
+                accessToken = "valid-token",
+                refreshToken = "refresh-$name",
+                expiresAtEpochMs = 1_000_000L,
+            ),
+        ),
+    ): TestDevice {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        SketchfyDatabase.Schema.create(driver)
+        openDrivers.add(driver)
+        val db = SketchfyDatabase(driver)
+
+        lateinit var device: TestDevice
+        val repo = NoteRepository(db = db, clock = { device.nowMs })
+        val vaultDir = tempRoot.resolve(name)
+        val inkStore = JvmInkCanvasStore(
+            vaultDir = vaultDir,
+            onDirty = { canvasId -> repo.markEntityDirty(DriveSyncEngine.ENTITY_TYPE_INK, canvasId.value) },
+        )
+        val imageStore = JvmImageAssetStore(
+            vaultDir = vaultDir,
+            onDirty = { imageId, ext ->
+                repo.markEntityDirty(DriveSyncEngine.ENTITY_TYPE_IMAGE, "${imageId.value}.$ext")
+            },
+        )
+        val engine = DriveSyncEngine(
+            repo = repo,
+            inkStore = inkStore,
+            imageStore = imageStore,
+            transport = drive,
+            tokens = tokenStore,
+        )
+        device = TestDevice(repo, inkStore, imageStore, tokenStore, engine)
+        return device
+    }
+
+    private fun sampleSimpleNote(id: String, title: String, ts: Long): Note = Note(
+        id = NoteId(id),
+        parentNoteId = null,
+        title = title,
+        sortOrder = 0.0,
+        blocks = listOf(TextBlock(BlockId("b-$id"), TextStyle.PARAGRAPH, ts, "Body of $title")),
+        createdAtEpochMs = ts,
+        updatedAtEpochMs = ts,
+    )
+
+    private fun sampleCanvas(canvasId: CanvasId, strokes: List<Stroke>, updatedAt: Long): InkCanvasData =
+        InkCanvasData(
+            canvasId = canvasId,
+            logicalWidth = 1000f,
+            logicalHeight = 700f,
+            background = PaperBackground.GRID,
+            strokes = strokes,
+            updatedAtEpochMs = updatedAt,
+        )
+
+    private fun sampleStroke(id: String, xOffset: Float = 0f): Stroke = Stroke(
+        id = StrokeId(id),
+        tool = StrokeTool.PEN,
+        colorArgb = 0xFF111111.toInt(),
+        baseWidth = 3f,
+        points = listOf(
+            StrokePoint(10f + xOffset, 20f, 0.5f, 0),
+            StrokePoint(30f + xOffset, 40f, 0.7f, 16),
+        ),
+    )
+
+    private class InMemoryTokenStore(
+        private var current: OAuthTokens?,
+    ) : TokenStore {
+        override fun load(): OAuthTokens? = current
+        override fun save(tokens: OAuthTokens) {
+            current = tokens
+        }
+
+        override fun clear() {
+            current = null
+        }
+    }
+
+    private class FakeDriveTransport : DriveTransport {
+        private var nextId = 1
+        private val folders = linkedMapOf<Pair<String?, String>, String>()
+        private val files = linkedMapOf<String, StoredFile>()
+        private val changeLog = mutableListOf<DriveChange>()
+        private var downloadCallCounter = 0
+
+        var rejectAccessTokenOnce: String? = null
+        var refreshedTokensToReturn: OAuthTokens = OAuthTokens("refreshed-token", "new-refresh", 99_999L)
+        var failRefreshWithUnauthorized: Boolean = false
+        var refreshCalls: Int = 0
+        var failDownloadOnCallNumber: Int? = null
+            set(value) {
+                field = value
+                downloadCallCounter = 0
+            }
+        var maxChangesPerPage: Int? = null
+        val notFoundFileIds = mutableSetOf<String>()
+
+        private data class StoredFile(
+            val metadata: DriveFileMetadata,
+            val bytes: ByteArray,
+        )
+
+        private fun checkAuth(accessToken: String) {
+            if (rejectAccessTokenOnce != null && accessToken == rejectAccessTokenOnce) {
+                rejectAccessTokenOnce = null
+                throw DriveTransportException.Unauthorized("Simulated 401")
+            }
+        }
+
+        override suspend fun ensureFolder(accessToken: String, name: String, parentId: String?): String {
+            checkAuth(accessToken)
+            val key = parentId to name
+            return folders.getOrPut(key) { "folder-${nextId++}" }
+        }
+
+        override suspend fun listFiles(accessToken: String, parentId: String): List<DriveFileMetadata> {
+            checkAuth(accessToken)
+            return files.values
+                .map { it.metadata }
+                .filter { it.parentId == parentId && !it.trashed }
+        }
+
+        override suspend fun uploadFile(
+            accessToken: String,
+            parentId: String,
+            name: String,
+            mimeType: String,
+            bytes: ByteArray,
+            existingFileId: String?,
+        ): DriveFileMetadata {
+            checkAuth(accessToken)
+            val fileId = existingFileId
+                ?: files.values.firstOrNull { it.metadata.parentId == parentId && it.metadata.name == name }
+                    ?.metadata?.fileId
+                ?: "file-${nextId++}"
+            val metadata = DriveFileMetadata(
+                fileId = fileId,
+                name = name,
+                parentId = parentId,
+                mimeType = mimeType,
+                modifiedTimeEpochMs = changeLog.size.toLong() + 1L,
+                trashed = false,
+            )
+            files[fileId] = StoredFile(metadata, bytes.copyOf())
+            changeLog.add(DriveChange(fileId = fileId, removed = false, file = metadata))
+            return metadata
+        }
+
+        override suspend fun downloadFile(accessToken: String, fileId: String): ByteArray? {
+            checkAuth(accessToken)
+            downloadCallCounter++
+            if (failDownloadOnCallNumber != null && downloadCallCounter == failDownloadOnCallNumber) {
+                throw DriveTransportException.Network("Simulated mid-pull connection drop")
+            }
+            if (fileId in notFoundFileIds) {
+                throw DriveTransportException.NotFound(fileId)
+            }
+            return files[fileId]?.bytes?.copyOf()
+        }
+
+        override suspend fun deleteFile(accessToken: String, fileId: String) {
+            checkAuth(accessToken)
+            val removed = files.remove(fileId) ?: throw DriveTransportException.NotFound(fileId)
+            changeLog.add(DriveChange(fileId = fileId, removed = true, file = removed.metadata.copy(trashed = true)))
+        }
+
+        override suspend fun getStartPageToken(accessToken: String): String {
+            checkAuth(accessToken)
+            return changeLog.size.toString()
+        }
+
+        override suspend fun listChanges(accessToken: String, pageToken: String): DriveChangesPage {
+            checkAuth(accessToken)
+            val startIndex = pageToken.toIntOrNull() ?: 0
+            if (startIndex >= changeLog.size) {
+                return DriveChangesPage(
+                    changes = emptyList(),
+                    nextPageToken = null,
+                    newStartPageToken = changeLog.size.toString(),
+                )
+            }
+            val limit = maxChangesPerPage
+            val endIndex = if (limit != null) minOf(startIndex + limit, changeLog.size) else changeLog.size
+            val slice = changeLog.subList(startIndex, endIndex).toList()
+            val hasMore = endIndex < changeLog.size
+            return DriveChangesPage(
+                changes = slice,
+                nextPageToken = if (hasMore) endIndex.toString() else null,
+                newStartPageToken = if (hasMore) null else changeLog.size.toString(),
+            )
+        }
+
+        override suspend fun refreshAccessToken(refreshToken: String): OAuthTokens {
+            refreshCalls++
+            if (failRefreshWithUnauthorized) {
+                throw DriveTransportException.Unauthorized("Refresh token revoked")
+            }
+            return refreshedTokensToReturn
+        }
+    }
+}

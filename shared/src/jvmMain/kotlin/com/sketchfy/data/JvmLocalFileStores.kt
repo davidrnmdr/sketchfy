@@ -45,13 +45,20 @@ class JvmInkCanvasStore(
 
 class JvmImageAssetStore(
     private val vaultDir: Path,
+    private val onDirty: ((ImageId, String) -> Unit)? = null,
 ) : ImageAssetStore {
     private val imagesDir: Path = vaultDir.resolve("images")
 
-    override fun save(imageId: ImageId, ext: String, bytes: ByteArray): String {
+    override fun save(imageId: ImageId, ext: String, bytes: ByteArray): String =
+        save(imageId, ext, bytes, markDirty = true)
+
+    override fun save(imageId: ImageId, ext: String, bytes: ByteArray, markDirty: Boolean): String {
         val cleanExt = normalizeExtension(ext)
         val target = resolveImagePath(imageId, cleanExt)
         atomicWriteBytes(target, bytes)
+        if (markDirty) {
+            onDirty?.invoke(imageId, cleanExt)
+        }
         return "images/${imageId.value}.$cleanExt"
     }
 
