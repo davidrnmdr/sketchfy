@@ -1,0 +1,358 @@
+package com.sketchfy.graph
+
+import com.sketchfy.ink.geometry.RectF
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+object BlobGraphLayoutEngine {
+
+    const val LEAF_RADIUS = 28f
+    const val BLOB_PADDING = 36f
+    const val MAX_FLUID_AMPLITUDE = 8f
+    const val SIBLING_GAP = 2f * MAX_FLUID_AMPLITUDE + 20f
+
+    private const val GOLDEN_ANGLE = 2.3999632f
+    private const val TWO_PI = (2.0 * PI).toFloat()
+    private const val BASE_ANCHOR_COUNT = 16
+    private const val LEAF_CONTOUR_VERTICES = 32
+    private const val CHAIKIN_ROUNDS = 2
+    private const val MAX_SEPARATION_ITERATIONS = 120
+    private const val SEPARATION_EPS = 0.01f
+    private const val MIN_DISTANCE_EPS = 1e-4f
+    private const val INWARD_AMPLITUDE_RATIO = 0.4f
+    private const val BASE_CONTOUR_MIN_PADDING_RATIO = 0.55f
+    private const val BASE_CONTOUR_TARGET_PADDING_RATIO = 0.72f
+    private const val ORGANIC_RIPPLE_AMPLITUDE = 2.5f
+    private const val EDGE_CURVE_RATIO = 0.14f
+    private const val EDGE_CURVE_MIN = 14f
+    private const val EDGE_CURVE_MAX = 64f
+    private const val EDGE_MIN_LENGTH = 1e-3f
+
+    private class PackedNode(
+        val treeNode: LayoutTreeNode,
+        val radius: Float,
+        val isContainer: Boolean,
+        val localContour: List<Point2D>,
+        val placedChildren: List<PlacedNode>,
+    )
+
+    private class PlacedNode(
+        val node: PackedNode,
+        val localX: Float,
+        val localY: Float,
+    )
+
+    fun layout(roots: List<LayoutTreeNode>, edges: List<ProjectedEdge>): GraphScene {
+        if (roots.isEmpty()) {
+            return GraphScene(
+                blobs = emptyList(),
+                edges = emptyList(),
+                bounds = RectF(0f, 0f, 0f, 0f),
+            )
+        }
+
+        val packedRoots = roots.map(::packNode)
+        val placedRoots = packSiblings(packedRoots)
+
+        val blobs = ArrayList<LaidOutBlob>()
+        for (placed in placedRoots) {
+            flatten(placed, parentWorldX = 0f, parentWorldY = 0f, out = blobs)
+        }
+
+        val laidOutEdges = buildEdges(blobs, edges)
+        val bounds = computeBounds(blobs)
+        return GraphScene(blobs = blobs, edges = laidOutEdges, bounds = bounds)
+    }
+
+    fun deformFluidBlob(
+        blob: LaidOutBlob,
+        timeSec: Float,
+        maxAmplitude: Float = MAX_FLUID_AMPLITUDE,
+    ): List<Point2D> {
+        if (blob.contour.isEmpty()) return emptyList()
+        val safeAmp = if (maxAmplitude.isFinite() && maxAmplitude > 0f) maxAmplitude else 0f
+        if (safeAmp == 0f) return blob.contour
+
+        val t = if (timeSec.isFinite()) timeSec else 0f
+        val seed = blob.id.value.hashCode()
+        val p1 = phaseFromSeed(seed, 1)
+        val p2 = phaseFromSeed(seed, 2)
+        val p3 = phaseFromSeed(seed, 3)
+
+        val minDelta = -safeAmp * INWARD_AMPLITUDE_RATIO
+        val deltaSpan = safeAmp - minDelta
+
+        return blob.contour.map { pt ->
+            val dx = pt.x - blob.center.x
+            val dy = pt.y - blob.center.y
+            val dist = hypot(dx, dy)
+            if (!dist.isFinite() || dist < MIN_DISTANCE_EPS) {
+                pt
+            } else {
+                val theta = atan2(dy, dx)
+                val harmonic =
+                    0.50f * sin(2f * theta + 0.9f * t + p1) +
+                        0.32f * sin(3f * theta - 0.65f * t + p2) +
+                        0.18f * sin(5f * theta + 1.15f * t + p3)
+                val normalized = ((harmonic + 1f) * 0.5f).coerceIn(0f, 1f)
+                val delta = (minDelta + normalized * deltaSpan).coerceIn(minDelta, safeAmp)
+                val scale = (dist + delta).coerceAtLeast(0f) / dist
+                Point2D(
+                    x = blob.center.x + dx * scale,
+                    y = blob.center.y + dy * scale,
+                )
+            }
+        }
+    }
+
+    private fun packNode(node: LayoutTreeNode): PackedNode {
+        if (node.children.isEmpty()) {
+            return PackedNode(
+                treeNode = node,
+                radius = LEAF_RADIUS,
+                isContainer = false,
+                localContour = buildLeafContour(LEAF_RADIUS),
+                placedChildren = emptyList(),
+            )
+        }
+
+        val packedChildren = node.children.map(::packNode)
+        val placedChildren = packSiblings(packedChildren)
+        val maxChildReach = placedChildren.maxOf { hypot(it.localX, it.localY) + it.node.radius }
+        val radius = maxChildReach + BLOB_PADDING
+        val contour = buildContainerContour(
+            seed = node.id.value.hashCode(),
+            placedChildren = placedChildren,
+            maxChildReach = maxChildReach,
+            radius = radius,
+        )
+
+        return PackedNode(
+            treeNode = node,
+            radius = radius,
+            isContainer = true,
+            localContour = contour,
+            placedChildren = placedChildren,
+        )
+    }
+
+    private fun packSiblings(items: List<PackedNode>): List<PlacedNode> {
+        val count = items.size
+        if (count == 0) return emptyList()
+        if (count == 1) return listOf(PlacedNode(items[0], 0f, 0f))
+
+        val xs = FloatArray(count)
+        val ys = FloatArray(count)
+        for (i in 1 until count) {
+            val angle = i * GOLDEN_ANGLE
+            val dist = (items[0].radius + items[i].radius + SIBLING_GAP) * 0.65f * sqrt(i.toFloat())
+            xs[i] = cos(angle) * dist
+            ys[i] = sin(angle) * dist
+        }
+
+        for (iter in 0 until MAX_SEPARATION_ITERATIONS) {
+            var moved = false
+            for (i in 0 until count) {
+                for (j in i + 1 until count) {
+                    val minDist = items[i].radius + items[j].radius + SIBLING_GAP
+                    val dx = xs[j] - xs[i]
+                    val dy = ys[j] - ys[i]
+                    val dist = hypot(dx, dy)
+                    if (dist < minDist) {
+                        val nx: Float
+                        val ny: Float
+                        if (dist < MIN_DISTANCE_EPS) {
+                            val fallbackAngle = (i + j + 1) * GOLDEN_ANGLE
+                            nx = cos(fallbackAngle)
+                            ny = sin(fallbackAngle)
+                        } else {
+                            nx = dx / dist
+                            ny = dy / dist
+                        }
+                        val push = (minDist - dist) * 0.5f + SEPARATION_EPS
+                        xs[i] -= nx * push
+                        ys[i] -= ny * push
+                        xs[j] += nx * push
+                        ys[j] += ny * push
+                        moved = true
+                    }
+                }
+            }
+            if (!moved) break
+        }
+
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (i in 0 until count) {
+            val r = items[i].radius
+            if (xs[i] - r < minX) minX = xs[i] - r
+            if (xs[i] + r > maxX) maxX = xs[i] + r
+            if (ys[i] - r < minY) minY = ys[i] - r
+            if (ys[i] + r > maxY) maxY = ys[i] + r
+        }
+        val offsetX = (minX + maxX) * 0.5f
+        val offsetY = (minY + maxY) * 0.5f
+
+        return List(count) { i ->
+            PlacedNode(items[i], xs[i] - offsetX, ys[i] - offsetY)
+        }
+    }
+
+    private fun buildLeafContour(radius: Float): List<Point2D> {
+        val baseRadius = (radius - MAX_FLUID_AMPLITUDE).coerceAtLeast(radius * 0.5f)
+        return List(LEAF_CONTOUR_VERTICES) { i ->
+            val theta = TWO_PI * i / LEAF_CONTOUR_VERTICES
+            Point2D(cos(theta) * baseRadius, sin(theta) * baseRadius)
+        }
+    }
+
+    private fun buildContainerContour(
+        seed: Int,
+        placedChildren: List<PlacedNode>,
+        maxChildReach: Float,
+        radius: Float,
+    ): List<Point2D> {
+        val minR = maxChildReach + BLOB_PADDING * BASE_CONTOUR_MIN_PADDING_RATIO
+        val maxR = (radius - MAX_FLUID_AMPLITUDE).coerceAtLeast(minR)
+        val p1 = phaseFromSeed(seed, 1)
+        val p2 = phaseFromSeed(seed, 2)
+
+        val anchors = List(BASE_ANCHOR_COUNT) { k ->
+            val theta = TWO_PI * k / BASE_ANCHOR_COUNT
+            val ux = cos(theta)
+            val uy = sin(theta)
+            val directionalExtent = placedChildren.maxOf { child ->
+                child.localX * ux + child.localY * uy + child.node.radius
+            }
+            val ripple = ORGANIC_RIPPLE_AMPLITUDE * (
+                0.65f * sin(2f * theta + p1) + 0.35f * sin(3f * theta + p2)
+            )
+            val r = (directionalExtent + BLOB_PADDING * BASE_CONTOUR_TARGET_PADDING_RATIO + ripple)
+                .coerceIn(minR, maxR)
+            Point2D(ux * r, uy * r)
+        }
+
+        return chaikinClosed(anchors, CHAIKIN_ROUNDS).map { pt ->
+            clampRadialDistance(pt, minR, maxR)
+        }
+    }
+
+    private fun chaikinClosed(points: List<Point2D>, rounds: Int): List<Point2D> {
+        var current = points
+        repeat(rounds) {
+            val next = ArrayList<Point2D>(current.size * 2)
+            val n = current.size
+            for (i in 0 until n) {
+                val a = current[i]
+                val b = current[(i + 1) % n]
+                next.add(Point2D(0.75f * a.x + 0.25f * b.x, 0.75f * a.y + 0.25f * b.y))
+                next.add(Point2D(0.25f * a.x + 0.75f * b.x, 0.25f * a.y + 0.75f * b.y))
+            }
+            current = next
+        }
+        return current
+    }
+
+    private fun clampRadialDistance(pt: Point2D, minR: Float, maxR: Float): Point2D {
+        val dist = hypot(pt.x, pt.y)
+        if (!dist.isFinite() || dist < MIN_DISTANCE_EPS) return Point2D(minR, 0f)
+        val clamped = dist.coerceIn(minR, maxR)
+        if (clamped == dist) return pt
+        val scale = clamped / dist
+        return Point2D(pt.x * scale, pt.y * scale)
+    }
+
+    private fun flatten(
+        placed: PlacedNode,
+        parentWorldX: Float,
+        parentWorldY: Float,
+        out: MutableList<LaidOutBlob>,
+    ) {
+        val worldX = parentWorldX + placed.localX
+        val worldY = parentWorldY + placed.localY
+        val packed = placed.node
+        val tree = packed.treeNode
+
+        out.add(
+            LaidOutBlob(
+                id = tree.id,
+                title = tree.title,
+                depth = tree.depth,
+                center = Point2D(worldX, worldY),
+                radius = packed.radius,
+                isContainer = packed.isContainer,
+                isCollapsed = tree.isCollapsed,
+                hiddenChildCount = tree.hiddenChildCount,
+                contour = packed.localContour.map { pt -> Point2D(worldX + pt.x, worldY + pt.y) },
+            ),
+        )
+
+        for (child in packed.placedChildren) {
+            flatten(child, parentWorldX = worldX, parentWorldY = worldY, out = out)
+        }
+    }
+
+    private fun buildEdges(blobs: List<LaidOutBlob>, edges: List<ProjectedEdge>): List<LaidOutEdge> {
+        if (edges.isEmpty()) return emptyList()
+        val blobsById = blobs.associateBy { it.id }
+        val result = ArrayList<LaidOutEdge>(edges.size)
+
+        for (edge in edges) {
+            if (edge.sourceId == edge.targetId) continue
+            val source = blobsById[edge.sourceId] ?: continue
+            val target = blobsById[edge.targetId] ?: continue
+
+            val dx = target.center.x - source.center.x
+            val dy = target.center.y - source.center.y
+            val dist = hypot(dx, dy)
+            if (!dist.isFinite() || dist < EDGE_MIN_LENGTH) continue
+
+            val midX = (source.center.x + target.center.x) * 0.5f
+            val midY = (source.center.y + target.center.y) * 0.5f
+            val nx = -dy / dist
+            val ny = dx / dist
+            val curveOffset = (dist * EDGE_CURVE_RATIO).coerceIn(EDGE_CURVE_MIN, EDGE_CURVE_MAX)
+
+            result.add(
+                LaidOutEdge(
+                    sourceId = edge.sourceId,
+                    targetId = edge.targetId,
+                    start = source.center,
+                    control = Point2D(midX + nx * curveOffset, midY + ny * curveOffset),
+                    end = target.center,
+                    linkCount = edge.linkCount,
+                ),
+            )
+        }
+        return result
+    }
+
+    private fun computeBounds(blobs: List<LaidOutBlob>): RectF {
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (blob in blobs) {
+            val left = blob.center.x - blob.radius
+            val top = blob.center.y - blob.radius
+            val right = blob.center.x + blob.radius
+            val bottom = blob.center.y + blob.radius
+            if (left < minX) minX = left
+            if (top < minY) minY = top
+            if (right > maxX) maxX = right
+            if (bottom > maxY) maxY = bottom
+        }
+        return RectF(left = minX, top = minY, right = maxX, bottom = maxY)
+    }
+
+    private fun phaseFromSeed(seed: Int, channel: Int): Float {
+        val mixed = (seed * 31 + channel * 1_103_515_245) and 0x7FFF_FFFF
+        return (mixed % 3600) / 3600f * TWO_PI
+    }
+}
