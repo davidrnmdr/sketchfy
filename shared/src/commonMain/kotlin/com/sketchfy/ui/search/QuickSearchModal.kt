@@ -90,6 +90,7 @@ private fun QuickSearchModalContent(
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     var selectedIndex by remember { mutableIntStateOf(0) }
+    var keyboardScrollNonce by remember { mutableIntStateOf(0) }
 
     val latestOnQuery by rememberUpdatedState(onQuery)
     val latestHits by rememberUpdatedState(hits)
@@ -115,8 +116,14 @@ private fun QuickSearchModalContent(
 
     val safeSelectedIndex = if (hits.isEmpty()) -1 else selectedIndex.coerceIn(0, hits.lastIndex)
 
-    LaunchedEffect(safeSelectedIndex) {
-        if (safeSelectedIndex in hits.indices) {
+    LaunchedEffect(keyboardScrollNonce) {
+        if (keyboardScrollNonce == 0 || safeSelectedIndex !in hits.indices) return@LaunchedEffect
+        val layoutInfo = listState.layoutInfo
+        val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == safeSelectedIndex }
+        val isFullyVisible = visibleItem != null &&
+            visibleItem.offset >= layoutInfo.viewportStartOffset &&
+            visibleItem.offset + visibleItem.size <= layoutInfo.viewportEndOffset
+        if (!isFullyVisible) {
             listState.animateScrollToItem(safeSelectedIndex)
         }
     }
@@ -140,12 +147,14 @@ private fun QuickSearchModalContent(
                     Key.DirectionDown -> {
                         if (latestHits.isNotEmpty()) {
                             selectedIndex = (selectedIndex + 1).coerceAtMost(latestHits.lastIndex)
+                            keyboardScrollNonce++
                         }
                         true
                     }
                     Key.DirectionUp -> {
                         if (latestHits.isNotEmpty()) {
                             selectedIndex = (selectedIndex - 1).coerceAtLeast(0)
+                            keyboardScrollNonce++
                         }
                         true
                     }
