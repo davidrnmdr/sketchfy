@@ -35,6 +35,7 @@ object BlobGraphLayoutEngine {
     private class PackedNode(
         val treeNode: LayoutTreeNode,
         val radius: Float,
+        val packingRadius: Float,
         val isContainer: Boolean,
         val localContour: List<Point2D>,
         val placedChildren: List<PlacedNode>,
@@ -73,9 +74,37 @@ object BlobGraphLayoutEngine {
         timeSec: Float,
         maxAmplitude: Float = MAX_FLUID_AMPLITUDE,
     ): List<Point2D> {
-        if (blob.contour.isEmpty()) return emptyList()
-        val safeAmp = if (maxAmplitude.isFinite() && maxAmplitude > 0f) maxAmplitude else 0f
+        val n = blob.contour.size
+        if (n == 0) return emptyList()
+        val safeAmp = sanitizeAmplitude(maxAmplitude)
         if (safeAmp == 0f) return blob.contour
+
+        val xs = FloatArray(n)
+        val ys = FloatArray(n)
+        val count = deformFluidBlobInto(blob, timeSec, safeAmp, xs, ys)
+        return List(count) { i -> Point2D(xs[i], ys[i]) }
+    }
+
+    fun deformFluidBlobInto(
+        blob: LaidOutBlob,
+        timeSec: Float,
+        maxAmplitude: Float = MAX_FLUID_AMPLITUDE,
+        outXs: FloatArray,
+        outYs: FloatArray,
+    ): Int {
+        val contour = blob.contour
+        val count = minOf(contour.size, outXs.size, outYs.size)
+        if (count == 0) return 0
+
+        val safeAmp = sanitizeAmplitude(maxAmplitude)
+        if (safeAmp == 0f) {
+            for (i in 0 until count) {
+                val pt = contour[i]
+                outXs[i] = pt.x
+                outYs[i] = pt.y
+            }
+            return count
+        }
 
         val t = if (timeSec.isFinite()) timeSec else 0f
         val seed = blob.id.value.hashCode()
@@ -85,13 +114,17 @@ object BlobGraphLayoutEngine {
 
         val minDelta = -safeAmp * INWARD_AMPLITUDE_RATIO
         val deltaSpan = safeAmp - minDelta
+        val cx = blob.center.x
+        val cy = blob.center.y
 
-        return blob.contour.map { pt ->
-            val dx = pt.x - blob.center.x
-            val dy = pt.y - blob.center.y
+        for (i in 0 until count) {
+            val pt = contour[i]
+            val dx = pt.x - cx
+            val dy = pt.y - cy
             val dist = hypot(dx, dy)
             if (!dist.isFinite() || dist < MIN_DISTANCE_EPS) {
-                pt
+                outXs[i] = pt.x
+                outYs[i] = pt.y
             } else {
                 val theta = atan2(dy, dx)
                 val harmonic =
@@ -101,19 +134,48 @@ object BlobGraphLayoutEngine {
                 val normalized = ((harmonic + 1f) * 0.5f).coerceIn(0f, 1f)
                 val delta = (minDelta + normalized * deltaSpan).coerceIn(minDelta, safeAmp)
                 val scale = (dist + delta).coerceAtLeast(0f) / dist
-                Point2D(
-                    x = blob.center.x + dx * scale,
-                    y = blob.center.y + dy * scale,
-                )
+                outXs[i] = cx + dx * scale
+                outYs[i] = cy + dy * scale
             }
         }
+        return count
     }
+
+    fun computeEdgeControlPoint(start: Point2D, end: Point2D): Point2D {
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val dist = hypot(dx, dy)
+        val midX = (start.x + end.x) * 0.5f
+        val midY = (start.y + end.y) * 0.5f
+        if (!dist.isFinite() || dist < EDGE_MIN_LENGTH) {
+            return Point2D(midX, midY)
+        }
+        val nx = -dy / dist
+        val ny = dx / dist
+        val curveOffset = (dist * EDGE_CURVE_RATIO).coerceIn(EDGE_CURVE_MIN, EDGE_CURVE_MAX)
+        return Point2D(midX + nx * curveOffset, midY + ny * curveOffset)
+    }
+
+    private fun sanitizeAmplitude(maxAmplitude: Float): Float =
+        if (maxAmplitude.isFinite() && maxAmplitude > 0f) {
+            maxAmplitude.coerceIn(0f, MAX_FLUID_AMPLITUDE)
+        } else {
+            0f
+        }
 
     private fun packNode(node: LayoutTreeNode): PackedNode {
         if (node.children.isEmpty()) {
+            val packingRadius = GraphHitTester.badgeExtentRadius(
+                title = node.title,
+                isContainer = false,
+                isCollapsed = node.isCollapsed,
+                hiddenChildCount = node.hiddenChildCount,
+                blobRadius = LEAF_RADIUS,
+            )
             return PackedNode(
                 treeNode = node,
                 radius = LEAF_RADIUS,
+                packingRadius = packingRadius,
                 isContainer = false,
                 localContour = buildLeafContour(LEAF_RADIUS),
                 placedChildren = emptyList(),
@@ -122,7 +184,7 @@ object BlobGraphLayoutEngine {
 
         val packedChildren = node.children.map(::packNode)
         val placedChildren = packSiblings(packedChildren)
-        val maxChildReach = placedChildren.maxOf { hypot(it.localX, it.localY) + it.node.radius }
+        val maxChildReach = placedChildren.maxOf { hypot(it.localX, it.localY) + it.node.packingRadius }
         val radius = maxChildReach + BLOB_PADDING
         val contour = buildContainerContour(
             seed = node.id.value.hashCode(),
@@ -134,6 +196,7 @@ object BlobGraphLayoutEngine {
         return PackedNode(
             treeNode = node,
             radius = radius,
+            packingRadius = radius,
             isContainer = true,
             localContour = contour,
             placedChildren = placedChildren,
@@ -149,7 +212,7 @@ object BlobGraphLayoutEngine {
         val ys = FloatArray(count)
         for (i in 1 until count) {
             val angle = i * GOLDEN_ANGLE
-            val dist = (items[0].radius + items[i].radius + SIBLING_GAP) * 0.65f * sqrt(i.toFloat())
+            val dist = (items[0].packingRadius + items[i].packingRadius + SIBLING_GAP) * 0.65f * sqrt(i.toFloat())
             xs[i] = cos(angle) * dist
             ys[i] = sin(angle) * dist
         }
@@ -158,7 +221,7 @@ object BlobGraphLayoutEngine {
             var moved = false
             for (i in 0 until count) {
                 for (j in i + 1 until count) {
-                    val minDist = items[i].radius + items[j].radius + SIBLING_GAP
+                    val minDist = items[i].packingRadius + items[j].packingRadius + SIBLING_GAP
                     val dx = xs[j] - xs[i]
                     val dy = ys[j] - ys[i]
                     val dist = hypot(dx, dy)
@@ -190,7 +253,7 @@ object BlobGraphLayoutEngine {
         var minY = Float.POSITIVE_INFINITY
         var maxY = Float.NEGATIVE_INFINITY
         for (i in 0 until count) {
-            val r = items[i].radius
+            val r = items[i].packingRadius
             if (xs[i] - r < minX) minX = xs[i] - r
             if (xs[i] + r > maxX) maxX = xs[i] + r
             if (ys[i] - r < minY) minY = ys[i] - r
@@ -228,7 +291,7 @@ object BlobGraphLayoutEngine {
             val ux = cos(theta)
             val uy = sin(theta)
             val directionalExtent = placedChildren.maxOf { child ->
-                child.localX * ux + child.localY * uy + child.node.radius
+                child.localX * ux + child.localY * uy + child.node.packingRadius
             }
             val ripple = ORGANIC_RIPPLE_AMPLITUDE * (
                 0.65f * sin(2f * theta + p1) + 0.35f * sin(3f * theta + p2)
@@ -313,18 +376,12 @@ object BlobGraphLayoutEngine {
             val dist = hypot(dx, dy)
             if (!dist.isFinite() || dist < EDGE_MIN_LENGTH) continue
 
-            val midX = (source.center.x + target.center.x) * 0.5f
-            val midY = (source.center.y + target.center.y) * 0.5f
-            val nx = -dy / dist
-            val ny = dx / dist
-            val curveOffset = (dist * EDGE_CURVE_RATIO).coerceIn(EDGE_CURVE_MIN, EDGE_CURVE_MAX)
-
             result.add(
                 LaidOutEdge(
                     sourceId = edge.sourceId,
                     targetId = edge.targetId,
                     start = source.center,
-                    control = Point2D(midX + nx * curveOffset, midY + ny * curveOffset),
+                    control = computeEdgeControlPoint(source.center, target.center),
                     end = target.center,
                     linkCount = edge.linkCount,
                 ),

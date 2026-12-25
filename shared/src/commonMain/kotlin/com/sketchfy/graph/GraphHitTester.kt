@@ -2,6 +2,7 @@ package com.sketchfy.graph
 
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.ink.geometry.RectF
+import kotlin.math.hypot
 
 data class GraphCamera(
     val panX: Float = 0f,
@@ -30,7 +31,7 @@ object GraphHitTester {
     private const val CHAR_WIDTH = 7.5f
     private const val TITLE_HORIZONTAL_PADDING = 20f
     private const val MIN_TITLE_WIDTH = 56f
-    private const val MAX_TITLE_WIDTH = 180f
+    private const val MAX_TITLE_WIDTH = 124f
 
     fun hasCollapseControl(blob: LaidOutBlob): Boolean = blob.isContainer || blob.isCollapsed
 
@@ -167,6 +168,7 @@ object GraphHitTester {
         viewportWidth: Float,
         viewportHeight: Float,
         paddingPx: Float = DEFAULT_FIT_PADDING_PX,
+        topPaddingPx: Float = paddingPx,
     ): GraphCamera {
         val defaultCamera = GraphCamera()
         if (scene.blobs.isEmpty()) return defaultCamera
@@ -207,8 +209,9 @@ object GraphHitTester {
         }
 
         val safePadding = if (paddingPx.isFinite() && paddingPx >= 0f) paddingPx else 0f
+        val safeTopPadding = if (topPaddingPx.isFinite() && topPaddingPx >= 0f) topPaddingPx else safePadding
         val availableWidth = (viewportWidth - 2f * safePadding).coerceAtLeast(1f)
-        val availableHeight = (viewportHeight - 2f * safePadding).coerceAtLeast(1f)
+        val availableHeight = (viewportHeight - safeTopPadding - safePadding).coerceAtLeast(1f)
         val contentWidth = (maxX - minX).coerceAtLeast(1f)
         val contentHeight = (maxY - minY).coerceAtLeast(1f)
 
@@ -219,20 +222,44 @@ object GraphHitTester {
         val centerX = (minX + maxX) * 0.5f
         val centerY = (minY + maxY) * 0.5f
         val panX = -centerX * zoom
-        val panY = -centerY * zoom
+        val panY = -centerY * zoom + (safeTopPadding - safePadding) * 0.5f
 
         if (!panX.isFinite() || !panY.isFinite()) return defaultCamera
         return GraphCamera(panX = panX, panY = panY, zoom = zoom)
     }
 
+    internal fun badgeExtentRadius(
+        title: String,
+        isContainer: Boolean,
+        isCollapsed: Boolean,
+        hiddenChildCount: Int,
+        blobRadius: Float,
+    ): Float {
+        if (isContainer) return blobRadius
+        val titleWidth = estimateTitleWidth(title)
+        return if (isCollapsed) {
+            val collapseWidth = collapseWidthFor(isCollapsed = true, hiddenChildCount = hiddenChildCount)
+            val halfWidth = (titleWidth + BADGE_GAP + collapseWidth) * 0.5f
+            val topReach = blobRadius + HEADER_BADGE_HEIGHT * 0.5f
+            maxOf(blobRadius, hypot(halfWidth, topReach))
+        } else {
+            val halfWidth = titleWidth * 0.5f
+            val bottomReach = blobRadius + LEAF_TITLE_GAP + LEAF_TITLE_HEIGHT
+            maxOf(blobRadius, hypot(halfWidth, bottomReach))
+        }
+    }
+
     private fun estimateTitleWidth(title: String): Float {
-        val charCount = title.trim().length.coerceAtLeast(1)
+        val charCount = title.ifBlank { "Untitled" }.trim().length.coerceAtLeast(1)
         return (charCount * CHAR_WIDTH + TITLE_HORIZONTAL_PADDING)
             .coerceIn(MIN_TITLE_WIDTH, MAX_TITLE_WIDTH)
     }
 
     private fun collapseWidthFor(blob: LaidOutBlob): Float =
-        if (blob.isCollapsed && blob.hiddenChildCount > 0) {
+        collapseWidthFor(isCollapsed = blob.isCollapsed, hiddenChildCount = blob.hiddenChildCount)
+
+    private fun collapseWidthFor(isCollapsed: Boolean, hiddenChildCount: Int): Float =
+        if (isCollapsed && hiddenChildCount > 0) {
             COLLAPSE_COUNT_BADGE_WIDTH
         } else {
             COLLAPSE_BADGE_WIDTH

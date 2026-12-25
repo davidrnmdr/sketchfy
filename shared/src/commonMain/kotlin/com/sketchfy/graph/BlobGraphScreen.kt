@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,10 +52,12 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -74,6 +77,7 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.pow
 
 private val BlobAccentPalette = listOf(
     CatppuccinMocha.Mauve,
@@ -91,9 +95,7 @@ private const val HOVER_FLUID_AMPLITUDE = BlobGraphLayoutEngine.MAX_FLUID_AMPLIT
 private const val WHEEL_ZOOM_STEP = 1.12f
 private const val DIMMED_ALPHA_MULTIPLIER = 0.32f
 private const val GEOM_SETTLED_EPS = 0.05f
-private const val EDGE_CURVE_RATIO = 0.14f
-private const val EDGE_CURVE_MIN = 14f
-private const val EDGE_CURVE_MAX = 64f
+private const val TOP_BAR_FIT_PADDING_DP = 88f
 private const val ARROW_LENGTH = 10f
 private const val ARROW_HALF_WIDTH = 4.8f
 
@@ -104,10 +106,28 @@ private class AnimatedBlobGeom(
     var hoverBoost: Float = 0f,
 )
 
+private class ContourScratchBuffers(initialCapacity: Int = 64) {
+    var xs = FloatArray(initialCapacity)
+    var ys = FloatArray(initialCapacity)
+
+    fun ensureCapacity(required: Int) {
+        if (required > xs.size) {
+            xs = FloatArray(required)
+            ys = FloatArray(required)
+        }
+    }
+}
+
 private data class BadgeTypography(
     val headerFontSize: TextUnit,
     val leafFontSize: TextUnit,
     val countFontSize: TextUnit,
+)
+
+private data class PreMeasuredBadgeLayouts(
+    val titlesByNoteId: Map<NoteId, TextLayoutResult>,
+    val collapseByLabel: Map<String, TextLayoutResult>,
+    val linkCounts: Map<Int, TextLayoutResult>,
 )
 
 @Composable
@@ -141,40 +161,68 @@ fun BlobGraphScreen(
     val accentByNoteId = remember(projection.first) {
         assignAccentColors(projection.first)
     }
-    val highlightedIds = remember(hoveredNoteId, scene.edges) {
-        computeHighlightedIds(hoveredNoteId, scene.edges)
+    val effectiveHoveredId = remember(hoveredNoteId, scene.blobs) {
+        hoveredNoteId?.takeIf { id -> scene.blobs.any { it.id == id } }
+    }
+    val highlightedIds = remember(effectiveHoveredId, scene.edges) {
+        computeHighlightedIds(effectiveHoveredId, scene.edges)
     }
 
+    LaunchedEffect(scene) {
+        val current = hoveredNoteId
+        if (current != null && scene.blobs.none { it.id == current }) {
+            hoveredNoteId = null
+        }
+    }
+
+    val density = LocalDensity.current
+    val densityScale = density.density.takeIf { it.isFinite() && it > 0f } ?: 1f
+
     val latestScene by rememberUpdatedState(scene)
-    val latestHoveredId by rememberUpdatedState(hoveredNoteId)
+    val latestHoveredId by rememberUpdatedState(effectiveHoveredId)
+    val latestDensityScale by rememberUpdatedState(densityScale)
     val latestOnOpenNote by rememberUpdatedState(onOpenNote)
     val latestOnClose by rememberUpdatedState(onClose)
 
     // Only read inside Canvas draw scope so 60 fps fluid motion causes zero toolbar recomposition.
     val animTimeSec = remember { mutableFloatStateOf(0f) }
     val animatedStates = remember { HashMap<NoteId, AnimatedBlobGeom>() }
+    val animatedBlobs = remember { ArrayList<LaidOutBlob>() }
+    val animatedById = remember { HashMap<NoteId, LaidOutBlob>() }
+    val hoverBoostById = remember { HashMap<NoteId, Float>() }
+    val contourScratch = remember { ContourScratchBuffers() }
     val scratchPath = remember { Path() }
-    val textMeasurer = rememberTextMeasurer(cacheSize = 128)
+    val textMeasurer = rememberTextMeasurer(cacheSize = 512)
     val focusRequester = remember { FocusRequester() }
 
-    val density = LocalDensity.current
-    val badgeTypography = remember(density) {
-        with(density) {
-            BadgeTypography(
-                headerFontSize = 12f.toSp(),
-                leafFontSize = 11f.toSp(),
-                countFontSize = 10f.toSp(),
-            )
-        }
+    val badgeTypography = remember {
+        BadgeTypography(
+            headerFontSize = 12.sp,
+            leafFontSize = 11.sp,
+            countFontSize = 10.sp,
+        )
+    }
+    val badgeLayouts = remember(scene, badgeTypography, density, activeNoteId) {
+        preMeasureBadgeLayouts(
+            scene = scene,
+            activeNoteId = activeNoteId,
+            typography = badgeTypography,
+            densityScale = densityScale,
+            textMeasurer = textMeasurer,
+        )
     }
 
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(scene.blobs.isEmpty()) {
+        if (scene.blobs.isEmpty()) {
+            animatedStates.clear()
+            return@LaunchedEffect
+        }
         var lastFrameNanos = 0L
-        var elapsedSec = 0f
+        var elapsedSec = animTimeSec.floatValue
         val liveIds = HashSet<NoteId>()
         while (true) {
             withFrameNanos { frameNanos ->
@@ -218,12 +266,13 @@ fun BlobGraphScreen(
         }
     }
 
-    LaunchedEffect(viewportSize, scene.blobs.isEmpty()) {
+    LaunchedEffect(viewportSize, scene.blobs.isEmpty(), densityScale) {
         if (!hasFittedInitial && viewportSize.width > 0 && viewportSize.height > 0 && scene.blobs.isNotEmpty()) {
             camera = GraphHitTester.fitCamera(
                 scene = scene,
-                viewportWidth = viewportSize.width.toFloat(),
-                viewportHeight = viewportSize.height.toFloat(),
+                viewportWidth = viewportSize.width / densityScale,
+                viewportHeight = viewportSize.height / densityScale,
+                topPaddingPx = TOP_BAR_FIT_PADDING_DP,
             )
             hasFittedInitial = true
         }
@@ -233,8 +282,9 @@ fun BlobGraphScreen(
         if (hasFittedInitial && viewportSize.width > 0 && viewportSize.height > 0 && scene.blobs.isNotEmpty()) {
             camera = GraphHitTester.fitCamera(
                 scene = scene,
-                viewportWidth = viewportSize.width.toFloat(),
-                viewportHeight = viewportSize.height.toFloat(),
+                viewportWidth = viewportSize.width / densityScale,
+                viewportHeight = viewportSize.height / densityScale,
+                topPaddingPx = TOP_BAR_FIT_PADDING_DP,
             )
         }
     }
@@ -243,8 +293,9 @@ fun BlobGraphScreen(
         if (viewportSize.width > 0 && viewportSize.height > 0) {
             camera = GraphHitTester.fitCamera(
                 scene = scene,
-                viewportWidth = viewportSize.width.toFloat(),
-                viewportHeight = viewportSize.height.toFloat(),
+                viewportWidth = viewportSize.width / densityScale,
+                viewportHeight = viewportSize.height / densityScale,
+                topPaddingPx = TOP_BAR_FIT_PADDING_DP,
             )
         }
     }
@@ -268,7 +319,7 @@ fun BlobGraphScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged { newSize -> viewportSize = newSize }
-                .pointerHoverIcon(if (hoveredNoteId != null) PointerIcon.Hand else PointerIcon.Default)
+                .pointerHoverIcon(if (effectiveHoveredId != null) PointerIcon.Hand else PointerIcon.Default)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
@@ -277,30 +328,43 @@ fun BlobGraphScreen(
                                 PointerEventType.Scroll -> {
                                     val change = event.changes.firstOrNull() ?: continue
                                     val deltaY = change.scrollDelta.y
-                                    if (deltaY != 0f) {
+                                    if (deltaY != 0f && deltaY.isFinite()) {
                                         change.consume()
-                                        val factor = if (deltaY < 0f) WHEEL_ZOOM_STEP else 1f / WHEEL_ZOOM_STEP
+                                        val factor = WHEEL_ZOOM_STEP.toDouble()
+                                            .pow((-deltaY).coerceIn(-3f, 3f).toDouble())
+                                            .toFloat()
                                         val vp = viewportSize
+                                        val d = latestDensityScale
                                         camera = GraphHitTester.zoomAt(
                                             camera = camera,
-                                            screenAnchor = Point2D(change.position.x, change.position.y),
-                                            viewportWidth = vp.width.toFloat(),
-                                            viewportHeight = vp.height.toFloat(),
+                                            screenAnchor = Point2D(change.position.x / d, change.position.y / d),
+                                            viewportWidth = vp.width / d,
+                                            viewportHeight = vp.height / d,
                                             zoomFactor = factor,
                                         )
                                     }
                                 }
 
+                                PointerEventType.Press -> {
+                                    if (event.changes.any { it.type == PointerType.Touch }) {
+                                        hoveredNoteId = null
+                                    }
+                                }
+
                                 PointerEventType.Move -> {
-                                    val pos = event.changes.firstOrNull()?.position ?: continue
-                                    val vp = viewportSize
-                                    val worldPt = GraphHitTester.screenToWorld(
-                                        screenPoint = Point2D(pos.x, pos.y),
-                                        camera = camera,
-                                        viewportWidth = vp.width.toFloat(),
-                                        viewportHeight = vp.height.toFloat(),
-                                    )
-                                    hoveredNoteId = GraphHitTester.hitTestNodeForHover(latestScene, worldPt)
+                                    val change = event.changes.firstOrNull() ?: continue
+                                    if (change.type != PointerType.Touch && !change.pressed) {
+                                        val pos = change.position
+                                        val vp = viewportSize
+                                        val d = latestDensityScale
+                                        val worldPt = GraphHitTester.screenToWorld(
+                                            screenPoint = Point2D(pos.x / d, pos.y / d),
+                                            camera = camera,
+                                            viewportWidth = vp.width / d,
+                                            viewportHeight = vp.height / d,
+                                        )
+                                        hoveredNoteId = GraphHitTester.hitTestNodeForHover(latestScene, worldPt)
+                                    }
                                 }
 
                                 PointerEventType.Exit -> {
@@ -314,21 +378,25 @@ fun BlobGraphScreen(
                 }
                 .pointerInput(Unit) {
                     detectTransformGestures { centroid, pan, zoom, _ ->
+                        if (hoveredNoteId != null) {
+                            hoveredNoteId = null
+                        }
+                        val d = latestDensityScale
                         var nextCamera = camera
                         if (zoom != 1f) {
                             val vp = viewportSize
                             nextCamera = GraphHitTester.zoomAt(
                                 camera = nextCamera,
-                                screenAnchor = Point2D(centroid.x, centroid.y),
-                                viewportWidth = vp.width.toFloat(),
-                                viewportHeight = vp.height.toFloat(),
+                                screenAnchor = Point2D(centroid.x / d, centroid.y / d),
+                                viewportWidth = vp.width / d,
+                                viewportHeight = vp.height / d,
                                 zoomFactor = zoom,
                             )
                         }
                         if (pan != Offset.Zero) {
                             nextCamera = nextCamera.copy(
-                                panX = nextCamera.panX + pan.x,
-                                panY = nextCamera.panY + pan.y,
+                                panX = nextCamera.panX + pan.x / d,
+                                panY = nextCamera.panY + pan.y / d,
                             )
                         }
                         camera = nextCamera
@@ -338,11 +406,12 @@ fun BlobGraphScreen(
                     detectTapGestures { offset ->
                         focusRequester.requestFocus()
                         val vp = viewportSize
+                        val d = latestDensityScale
                         val worldPt = GraphHitTester.screenToWorld(
-                            screenPoint = Point2D(offset.x, offset.y),
+                            screenPoint = Point2D(offset.x / d, offset.y / d),
                             camera = camera,
-                            viewportWidth = vp.width.toFloat(),
-                            viewportHeight = vp.height.toFloat(),
+                            viewportWidth = vp.width / d,
+                            viewportHeight = vp.height / d,
                         )
                         when (val hit = GraphHitTester.hitTest(latestScene, worldPt)) {
                             is GraphHit.ToggleCollapse -> {
@@ -364,9 +433,9 @@ fun BlobGraphScreen(
             if (currentScene.blobs.isEmpty()) return@Canvas
 
             val safeZoom = if (camera.zoom.isFinite() && camera.zoom > 0f) camera.zoom else 1f
-            val animatedBlobs = ArrayList<LaidOutBlob>(currentScene.blobs.size)
-            val animatedById = HashMap<NoteId, LaidOutBlob>(currentScene.blobs.size)
-            val hoverBoostById = HashMap<NoteId, Float>(currentScene.blobs.size)
+            animatedBlobs.clear()
+            animatedById.clear()
+            hoverBoostById.clear()
 
             for (blob in currentScene.blobs) {
                 val geom = animatedStates[blob.id]
@@ -380,17 +449,18 @@ fun BlobGraphScreen(
                 hoverBoostById[blob.id] = geom?.hoverBoost ?: 0f
             }
 
+            val canvasScale = safeZoom * densityScale
             withTransform({
                 translate(
-                    left = camera.panX + size.width * 0.5f,
-                    top = camera.panY + size.height * 0.5f,
+                    left = camera.panX * densityScale + size.width * 0.5f,
+                    top = camera.panY * densityScale + size.height * 0.5f,
                 )
-                scale(scaleX = safeZoom, scaleY = safeZoom, pivot = Offset.Zero)
+                scale(scaleX = canvasScale, scaleY = canvasScale, pivot = Offset.Zero)
             }) {
                 // 1. Render fluid blobs outer-to-inner
                 for (blob in animatedBlobs) {
                     val accent = accentByNoteId[blob.id] ?: CatppuccinMocha.Mauve
-                    val isHovered = blob.id == hoveredNoteId
+                    val isHovered = blob.id == effectiveHoveredId
                     val isActive = blob.id == activeNoteId
                     val dimAlpha = if (highlightedIds == null || blob.id in highlightedIds) {
                         1f
@@ -410,6 +480,7 @@ fun BlobGraphScreen(
                         isActive = isActive,
                         dimAlpha = dimAlpha,
                         zoom = safeZoom,
+                        contourScratch = contourScratch,
                         path = scratchPath,
                     )
                 }
@@ -422,19 +493,19 @@ fun BlobGraphScreen(
                         edge = edge,
                         source = source,
                         target = target,
-                        hoveredNoteId = hoveredNoteId,
+                        hoveredNoteId = effectiveHoveredId,
                         activeNoteId = activeNoteId,
                         zoom = safeZoom,
+                        densityScale = densityScale,
                         path = scratchPath,
-                        textMeasurer = textMeasurer,
-                        countFontSize = badgeTypography.countFontSize,
+                        countLayout = badgeLayouts.linkCounts[edge.linkCount],
                     )
                 }
 
                 // 3. Render title badges & collapse pills on top (hovered blob last so it stays crispest)
                 var hoveredBlob: LaidOutBlob? = null
                 for (blob in animatedBlobs) {
-                    if (blob.id == hoveredNoteId) {
+                    if (blob.id == effectiveHoveredId) {
                         hoveredBlob = blob
                         continue
                     }
@@ -449,8 +520,8 @@ fun BlobGraphScreen(
                             DIMMED_ALPHA_MULTIPLIER
                         },
                         zoom = safeZoom,
-                        textMeasurer = textMeasurer,
-                        typography = badgeTypography,
+                        densityScale = densityScale,
+                        badgeLayouts = badgeLayouts,
                     )
                 }
                 hoveredBlob?.let { blob ->
@@ -461,8 +532,8 @@ fun BlobGraphScreen(
                         isActive = blob.id == activeNoteId,
                         dimAlpha = 1f,
                         zoom = safeZoom,
-                        textMeasurer = textMeasurer,
-                        typography = badgeTypography,
+                        densityScale = densityScale,
+                        badgeLayouts = badgeLayouts,
                     )
                 }
             }
@@ -536,6 +607,86 @@ private fun buildAnimatedBlob(blob: LaidOutBlob, geom: AnimatedBlobGeom): LaidOu
     )
 }
 
+private fun preMeasureBadgeLayouts(
+    scene: GraphScene,
+    activeNoteId: NoteId?,
+    typography: BadgeTypography,
+    densityScale: Float,
+    textMeasurer: TextMeasurer,
+): PreMeasuredBadgeLayouts {
+    if (scene.blobs.isEmpty()) {
+        return PreMeasuredBadgeLayouts(
+            titlesByNoteId = emptyMap(),
+            collapseByLabel = emptyMap(),
+            linkCounts = emptyMap(),
+        )
+    }
+
+    val titlesByNoteId = HashMap<NoteId, TextLayoutResult>(scene.blobs.size)
+    val collapseByLabel = HashMap<String, TextLayoutResult>()
+    val linkCounts = HashMap<Int, TextLayoutResult>()
+
+    for (blob in scene.blobs) {
+        val isHeader = GraphHitTester.hasCollapseControl(blob)
+        val titleRect = GraphHitTester.titleBadgeRect(blob)
+        val titleRectWidth = (titleRect.right - titleRect.left).coerceAtLeast(1f)
+        val maxTitleWidthPx = ((titleRectWidth - 10f) * densityScale).coerceAtLeast(1f).toInt()
+        val fontSize = if (isHeader) typography.headerFontSize else typography.leafFontSize
+        val fontWeight = if (isHeader || blob.id == activeNoteId) FontWeight.SemiBold else FontWeight.Medium
+
+        titlesByNoteId[blob.id] = textMeasurer.measure(
+            text = blob.title.ifBlank { "Untitled" },
+            style = TextStyle(
+                fontSize = fontSize,
+                fontWeight = fontWeight,
+            ),
+            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
+            maxLines = 1,
+            constraints = Constraints(maxWidth = maxTitleWidthPx),
+        )
+
+        val collapseRect = GraphHitTester.collapseBadgeRect(blob)
+        if (collapseRect != null) {
+            val collapseLabel = if (blob.isCollapsed) "+${blob.hiddenChildCount}" else "−"
+            if (collapseLabel !in collapseByLabel) {
+                val collapseRectWidth = (collapseRect.right - collapseRect.left).coerceAtLeast(1f)
+                val maxCollapseWidthPx = ((collapseRectWidth - 10f) * densityScale).coerceAtLeast(1f).toInt()
+                collapseByLabel[collapseLabel] = textMeasurer.measure(
+                    text = collapseLabel,
+                    style = TextStyle(
+                        fontSize = typography.headerFontSize,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                    maxLines = 1,
+                    constraints = Constraints(maxWidth = maxCollapseWidthPx),
+                )
+            }
+        }
+    }
+
+    for (edge in scene.edges) {
+        if (edge.linkCount > 1 && edge.linkCount !in linkCounts) {
+            linkCounts[edge.linkCount] = textMeasurer.measure(
+                text = edge.linkCount.toString(),
+                style = TextStyle(
+                    fontSize = typography.countFontSize,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                maxLines = 1,
+            )
+        }
+    }
+
+    return PreMeasuredBadgeLayouts(
+        titlesByNoteId = titlesByNoteId,
+        collapseByLabel = collapseByLabel,
+        linkCounts = linkCounts,
+    )
+}
+
 private fun DrawScope.drawFluidBlob(
     blob: LaidOutBlob,
     timeSec: Float,
@@ -545,11 +696,21 @@ private fun DrawScope.drawFluidBlob(
     isActive: Boolean,
     dimAlpha: Float,
     zoom: Float,
+    contourScratch: ContourScratchBuffers,
     path: Path,
 ) {
-    val deformed = BlobGraphLayoutEngine.deformFluidBlob(blob, timeSec, amplitude)
-    if (deformed.size < 3) return
-    buildSmoothClosedPath(deformed, path)
+    val vertexCount = blob.contour.size
+    if (vertexCount < 3) return
+    contourScratch.ensureCapacity(vertexCount)
+    val count = BlobGraphLayoutEngine.deformFluidBlobInto(
+        blob = blob,
+        timeSec = timeSec,
+        maxAmplitude = amplitude,
+        outXs = contourScratch.xs,
+        outYs = contourScratch.ys,
+    )
+    if (count < 3) return
+    buildSmoothClosedPath(contourScratch.xs, contourScratch.ys, count, path)
 
     val baseFillAlpha = if (blob.isContainer) {
         (0.15f + (blob.depth.coerceAtMost(3) * 0.02f)).coerceIn(0.15f, 0.21f)
@@ -577,21 +738,18 @@ private fun DrawScope.drawFluidBlob(
     )
 }
 
-private fun buildSmoothClosedPath(points: List<Point2D>, target: Path) {
+private fun buildSmoothClosedPath(xs: FloatArray, ys: FloatArray, count: Int, target: Path) {
     target.reset()
-    val n = points.size
-    if (n < 3) return
-    val last = points[n - 1]
-    val first = points[0]
-    target.moveTo((last.x + first.x) * 0.5f, (last.y + first.y) * 0.5f)
-    for (i in 0 until n) {
-        val curr = points[i]
-        val next = points[(i + 1) % n]
+    if (count < 3) return
+    val lastIdx = count - 1
+    target.moveTo((xs[lastIdx] + xs[0]) * 0.5f, (ys[lastIdx] + ys[0]) * 0.5f)
+    for (i in 0 until count) {
+        val next = if (i + 1 < count) i + 1 else 0
         target.quadraticTo(
-            curr.x,
-            curr.y,
-            (curr.x + next.x) * 0.5f,
-            (curr.y + next.y) * 0.5f,
+            xs[i],
+            ys[i],
+            (xs[i] + xs[next]) * 0.5f,
+            (ys[i] + ys[next]) * 0.5f,
         )
     }
     target.close()
@@ -604,9 +762,9 @@ private fun DrawScope.drawLinkEdge(
     hoveredNoteId: NoteId?,
     activeNoteId: NoteId?,
     zoom: Float,
+    densityScale: Float,
     path: Path,
-    textMeasurer: TextMeasurer,
-    countFontSize: TextUnit,
+    countLayout: TextLayoutResult?,
 ) {
     val p0 = source.center
     val p2 = target.center
@@ -615,12 +773,7 @@ private fun DrawScope.drawLinkEdge(
     val dist = hypot(dx, dy)
     if (!dist.isFinite() || dist < 1e-3f) return
 
-    val midX = (p0.x + p2.x) * 0.5f
-    val midY = (p0.y + p2.y) * 0.5f
-    val nx = -dy / dist
-    val ny = dx / dist
-    val curveOffset = (dist * EDGE_CURVE_RATIO).coerceIn(EDGE_CURVE_MIN, EDGE_CURVE_MAX)
-    val p1 = Point2D(midX + nx * curveOffset, midY + ny * curveOffset)
+    val p1 = BlobGraphLayoutEngine.computeEdgeControlPoint(p0, p2)
 
     val connectedToHover = hoveredNoteId != null &&
         (edge.sourceId == hoveredNoteId || edge.targetId == hoveredNoteId)
@@ -683,20 +836,12 @@ private fun DrawScope.drawLinkEdge(
         drawPath(path = path, color = edgeColor, style = Fill)
     }
 
-    if (edge.linkCount > 1) {
+    if (edge.linkCount > 1 && countLayout != null) {
         val labelCenter = evalQuadBezier(p0, p1, p2, 0.5f)
-        val labelText = edge.linkCount.toString()
         val dimAlpha = if (hoveredNoteId != null && !connectedToHover) DIMMED_ALPHA_MULTIPLIER else 1f
-        val layout = textMeasurer.measure(
-            text = labelText,
-            style = TextStyle(
-                color = CatppuccinMocha.Text.copy(alpha = dimAlpha),
-                fontSize = countFontSize,
-                fontWeight = FontWeight.SemiBold,
-            ),
-            maxLines = 1,
-        )
-        val pillW = max(18f, layout.size.width + 10f)
+        val textWidthDp = countLayout.size.width / densityScale
+        val textHeightDp = countLayout.size.height / densityScale
+        val pillW = max(18f, textWidthDp + 10f)
         val pillH = 16f
         val topLeft = Offset(labelCenter.x - pillW * 0.5f, labelCenter.y - pillH * 0.5f)
         val pillSize = Size(pillW, pillH)
@@ -715,12 +860,12 @@ private fun DrawScope.drawLinkEdge(
             cornerRadius = corner,
             style = Stroke(width = (1.1f / zoom).coerceIn(0.8f, 2.5f)),
         )
-        drawText(
-            textLayoutResult = layout,
-            topLeft = Offset(
-                x = topLeft.x + (pillW - layout.size.width) * 0.5f,
-                y = topLeft.y + (pillH - layout.size.height) * 0.5f,
-            ),
+        drawDensityScaledText(
+            layout = countLayout,
+            color = CatppuccinMocha.Text.copy(alpha = dimAlpha),
+            left = topLeft.x + (pillW - textWidthDp) * 0.5f,
+            top = topLeft.y + (pillH - textHeightDp) * 0.5f,
+            densityScale = densityScale,
         )
     }
 }
@@ -732,29 +877,29 @@ private fun DrawScope.drawBlobBadges(
     isActive: Boolean,
     dimAlpha: Float,
     zoom: Float,
-    textMeasurer: TextMeasurer,
-    typography: BadgeTypography,
+    densityScale: Float,
+    badgeLayouts: PreMeasuredBadgeLayouts,
 ) {
-    val isHeader = GraphHitTester.hasCollapseControl(blob)
     val titleRect = GraphHitTester.titleBadgeRect(blob)
     val titleBg = if (isHovered || isActive) CatppuccinMocha.Surface0 else CatppuccinMocha.Mantle
     val titleBorder = if (isHovered || isActive) accent else CatppuccinMocha.Surface2
     val borderStroke = (1.2f / zoom).coerceIn(0.9f, 2.8f)
 
-    drawBadgePill(
-        rect = titleRect,
-        fillColor = titleBg.copy(alpha = 0.94f * dimAlpha),
-        borderColor = titleBorder.copy(alpha = (if (isHovered || isActive) 0.95f else 0.8f) * dimAlpha),
-        borderWidth = borderStroke,
-        text = blob.title.ifBlank { "Untitled" },
-        textColor = CatppuccinMocha.Text.copy(alpha = dimAlpha),
-        fontSize = if (isHeader) typography.headerFontSize else typography.leafFontSize,
-        fontWeight = if (isHeader || isActive) FontWeight.SemiBold else FontWeight.Medium,
-        textMeasurer = textMeasurer,
-    )
+    badgeLayouts.titlesByNoteId[blob.id]?.let { titleLayout ->
+        drawBadgePill(
+            rect = titleRect,
+            fillColor = titleBg.copy(alpha = 0.94f * dimAlpha),
+            borderColor = titleBorder.copy(alpha = (if (isHovered || isActive) 0.95f else 0.8f) * dimAlpha),
+            borderWidth = borderStroke,
+            textLayout = titleLayout,
+            textColor = CatppuccinMocha.Text.copy(alpha = dimAlpha),
+            densityScale = densityScale,
+        )
+    }
 
     val collapseRect = GraphHitTester.collapseBadgeRect(blob) ?: return
     val collapseText = if (blob.isCollapsed) "+${blob.hiddenChildCount}" else "−"
+    val collapseLayout = badgeLayouts.collapseByLabel[collapseText] ?: return
     val collapseBg = if (blob.isCollapsed) {
         accent.copy(alpha = 0.22f * dimAlpha)
     } else {
@@ -776,11 +921,9 @@ private fun DrawScope.drawBlobBadges(
         fillColor = collapseBg,
         borderColor = collapseBorder,
         borderWidth = borderStroke,
-        text = collapseText,
+        textLayout = collapseLayout,
         textColor = collapseTextColor,
-        fontSize = typography.headerFontSize,
-        fontWeight = FontWeight.SemiBold,
-        textMeasurer = textMeasurer,
+        densityScale = densityScale,
     )
 }
 
@@ -789,11 +932,9 @@ private fun DrawScope.drawBadgePill(
     fillColor: Color,
     borderColor: Color,
     borderWidth: Float,
-    text: String,
+    textLayout: TextLayoutResult,
     textColor: Color,
-    fontSize: TextUnit,
-    fontWeight: FontWeight,
-    textMeasurer: TextMeasurer,
+    densityScale: Float,
 ) {
     val rectWidth = (rect.right - rect.left).coerceAtLeast(1f)
     val rectHeight = (rect.bottom - rect.top).coerceAtLeast(1f)
@@ -815,26 +956,35 @@ private fun DrawScope.drawBadgePill(
         style = Stroke(width = borderWidth),
     )
 
-    val maxTextWidth = (rectWidth - 10f).coerceAtLeast(1f).toInt()
-    val layout = textMeasurer.measure(
-        text = text,
-        style = TextStyle(
-            color = textColor,
-            fontSize = fontSize,
-            fontWeight = fontWeight,
-        ),
-        overflow = TextOverflow.Ellipsis,
-        softWrap = false,
-        maxLines = 1,
-        constraints = Constraints(maxWidth = maxTextWidth),
+    val textWidthDp = textLayout.size.width / densityScale
+    val textHeightDp = textLayout.size.height / densityScale
+    drawDensityScaledText(
+        layout = textLayout,
+        color = textColor,
+        left = rect.left + (rectWidth - textWidthDp) * 0.5f,
+        top = rect.top + (rectHeight - textHeightDp) * 0.5f,
+        densityScale = densityScale,
     )
-    drawText(
-        textLayoutResult = layout,
-        topLeft = Offset(
-            x = rect.left + (rectWidth - layout.size.width) * 0.5f,
-            y = rect.top + (rectHeight - layout.size.height) * 0.5f,
-        ),
-    )
+}
+
+private fun DrawScope.drawDensityScaledText(
+    layout: TextLayoutResult,
+    color: Color,
+    left: Float,
+    top: Float,
+    densityScale: Float,
+) {
+    val invDensity = 1f / densityScale
+    withTransform({
+        translate(left = left, top = top)
+        scale(scaleX = invDensity, scaleY = invDensity, pivot = Offset.Zero)
+    }) {
+        drawText(
+            textLayoutResult = layout,
+            color = color,
+            topLeft = Offset.Zero,
+        )
+    }
 }
 
 private fun evalQuadBezier(p0: Point2D, p1: Point2D, p2: Point2D, t: Float): Point2D {
@@ -861,8 +1011,13 @@ private fun FloatingGraphTopBar(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val barInteractionSource = remember { MutableInteractionSource() }
     Surface(
-        modifier = modifier,
+        modifier = modifier.clickable(
+            interactionSource = barInteractionSource,
+            indication = null,
+            onClick = {},
+        ),
         shape = RoundedCornerShape(12.dp),
         color = CatppuccinMocha.Mantle.copy(alpha = 0.94f),
         border = BorderStroke(1.dp, CatppuccinMocha.Surface1),

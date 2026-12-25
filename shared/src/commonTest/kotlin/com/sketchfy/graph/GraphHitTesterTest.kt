@@ -299,4 +299,83 @@ class GraphHitTesterTest {
         assertEquals(worldBefore.x, worldAfterMin.x, EPS)
         assertEquals(worldBefore.y, worldAfterMin.y, EPS)
     }
+
+    @Test
+    fun fitCameraWithTopPaddingKeepsTopmostBadgeBelowTopBar() {
+        val scene = BlobGraphLayoutEngine.layout(
+            roots = listOf(
+                container(
+                    id = "root",
+                    title = "Linear Algebra",
+                    depth = 0,
+                    children = listOf(
+                        leaf("c1", "Eigenvalues", depth = 1),
+                        leaf("c2", "Spectral Theorem", depth = 1),
+                    ),
+                ),
+            ),
+            edges = emptyList(),
+        )
+
+        val viewportW = 1000f
+        val viewportH = 700f
+        val topPadding = 88f
+        val cam = GraphHitTester.fitCamera(
+            scene = scene,
+            viewportWidth = viewportW,
+            viewportHeight = viewportH,
+            topPaddingPx = topPadding,
+        )
+        assertFiniteCamera(cam)
+
+        var topmostWorldY = Float.POSITIVE_INFINITY
+        var bottommostWorldY = Float.NEGATIVE_INFINITY
+        for (blob in scene.blobs) {
+            val titleRect = GraphHitTester.titleBadgeRect(blob)
+            topmostWorldY = minOf(topmostWorldY, titleRect.top, blob.center.y - blob.radius)
+            bottommostWorldY = maxOf(bottommostWorldY, titleRect.bottom, blob.center.y + blob.radius)
+            GraphHitTester.collapseBadgeRect(blob)?.let { collapseRect ->
+                topmostWorldY = minOf(topmostWorldY, collapseRect.top)
+                bottommostWorldY = maxOf(bottommostWorldY, collapseRect.bottom)
+            }
+        }
+
+        val topmostScreenY = GraphHitTester.worldToScreen(Point2D(0f, topmostWorldY), cam, viewportW, viewportH).y
+        val bottommostScreenY = GraphHitTester.worldToScreen(Point2D(0f, bottommostWorldY), cam, viewportW, viewportH).y
+
+        assertTrue(
+            topmostScreenY >= topPadding - EPS,
+            "Expected topmost badge screen Y >= $topPadding, got $topmostScreenY",
+        )
+        assertTrue(
+            bottommostScreenY <= viewportH - GraphHitTester.DEFAULT_FIT_PADDING_PX + EPS,
+            "Expected bottommost badge screen Y <= ${viewportH - GraphHitTester.DEFAULT_FIT_PADDING_PX}, got $bottommostScreenY",
+        )
+    }
+
+    @Test
+    fun titleBadgeWidthMatchesUntitledForBlankTitleAndRespectsMaxWidth() {
+        val blankScene = BlobGraphLayoutEngine.layout(
+            roots = listOf(leaf("b", "   ")),
+            edges = emptyList(),
+        )
+        val untitledScene = BlobGraphLayoutEngine.layout(
+            roots = listOf(leaf("u", "Untitled")),
+            edges = emptyList(),
+        )
+        val longScene = BlobGraphLayoutEngine.layout(
+            roots = listOf(leaf("l", "An Exceptionally Long Note Title That Should Be Capped")),
+            edges = emptyList(),
+        )
+
+        val blankRect = GraphHitTester.titleBadgeRect(blankScene.blobs.single())
+        val untitledRect = GraphHitTester.titleBadgeRect(untitledScene.blobs.single())
+        val longRect = GraphHitTester.titleBadgeRect(longScene.blobs.single())
+
+        assertEquals(untitledRect.right - untitledRect.left, blankRect.right - blankRect.left, EPS)
+        assertTrue(
+            longRect.right - longRect.left <= 124f + EPS,
+            "Expected title badge width <= 124f, got ${longRect.right - longRect.left}",
+        )
+    }
 }
