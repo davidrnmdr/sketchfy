@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILLS: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task, and read/apply `clean-code`, `design-patterns`, `ponytail`, and `karpathy-guidelines` on every task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build Sketchfy's shared Skia **Graph** view rendering parent-child **Note** nesting as smooth nested organic **Blobs**, explicit **Links** as curved Bezier edges, per-**Blob** collapse/expand with aggregated links, and Global vs. Local graph modes.
+**Goal:** Build Sketchfy's shared Skia **Graph** view rendering parent-child **Note** nesting as **fluid, softly moving organic Blobs** (continuous living membrane undulation + smooth collapse/expand morphing), explicit **Links** as curved Bezier edges, per-**Blob** collapse/expand with aggregated links, and Global vs. Local graph modes.
 
-**Architecture:** Pure deterministic Kotlin layout & contour generation in `:shared` (`commonMain`)—hierarchical bottom-up circle/hull packing -> organic smooth Chaikin/Catmull-Rom **Blob** contours -> deduplicated Bezier edges -> hit-testing—rendered on a single shared Skia/Compose `Canvas` used identically on Windows and Android.
+**Architecture:** Pure deterministic Kotlin layout, contour generation, and bounded time-parameterized fluid deformation in `:shared` (`commonMain`)—hierarchical bottom-up circle/hull packing -> organic smooth Chaikin/Catmull-Rom **Blob** contours -> bounded harmonic fluid wobble (`deformFluidBlob`) -> deduplicated Bezier edges -> hit-testing—driven at 60 fps on a single shared Skia/Compose `Canvas` used identically on Windows and Android.
 
 **Tech Stack:** Kotlin Multiplatform, Compose Multiplatform Skia `Canvas`, `NoteRepository` (Plan 1), `SketchfyDesktopApp` (Plan 2), `kotlin.test`.
 
@@ -13,13 +13,14 @@
 ## Global Constraints
 
 - **Catppuccin Mocha (Dark Mode only):** `Crust` (`#11111b`) graph backdrop, depth-tinted translucent organic **Blobs** cycling Catppuccin Mocha accents (`Mauve` `#cba6f7`, `Blue` `#89b4fa`, `Teal` `#94e2d5`, `Peach` `#fab387`, `Pink` `#f5c2e7`, `Green` `#a6e3a1`) with crisp borders and `Text` (`#cdd6f4`) title badges, and `Overlay 1` (`#7f849c`) curved **Link** edges brightening to `Lavender` (`#b4befe`) / `Blue` (`#89b4fa`) on hover/selection.
+- **Fluid moving Blobs (not static shapes):** Every **Blob** gently undulates continuously at 60 fps via smooth low-frequency periodic harmonics (`deformFluidBlob`) and morphs smoothly on collapse/expand or interaction, with deformation amplitude strictly bounded inside each **Blob**'s padding band so children never clip out and sibling **Blobs** never collide.
 - **Strict Euler hierarchy (v1):** **Blobs** reflect the single-parent **Note** tree (no partial Venn overlaps).
 - **Trashed Notes excluded:** Notes with `deletedAtEpochMs != null` never appear in the **Graph**.
 - Canonical terms only (`Graph`, `Blob`, `Note`, `Link`).
 
 ## Review Focus
 
-1. **Deeply nested Blobs (4+ levels) without overlap:** Ancestor **Blobs** (`Math -> Linear Algebra -> Eigenvalues -> Spectral Theorem`) must strictly enclose all descendants with padding, and sibling **Blobs** must never overlap. *(Pinned in Task 1)*
+1. **Deeply nested fluid Blobs (4+ levels) without overlap across time:** Ancestor **Blobs** (`Math -> Linear Algebra -> Eigenvalues -> Spectral Theorem`) must strictly enclose all descendants with padding at *every* animation phase `timeSec`, and undulating sibling **Blobs** must never overlap. *(Pinned in Task 1)*
 2. **Collapsed Blob link aggregation:** Collapsing a **Blob** must hide internal child-to-child links and re-anchor external cross-links onto the collapsed **Blob** without stacked duplicate curves. *(Pinned in Task 2)*
 3. **Degenerate vault sizes (0, 1, or link-free Notes):** Empty vaults, single-note vaults, and disconnected vaults must yield finite coordinates (`!isNaN() && !isInfinite()`) and center cleanly. *(Pinned in Task 1)*
 4. **Self-links & duplicate cross-links:** A **Note** linking to its own **Section** must not produce NaN Bezier control points (filtered out), and multiple links from Note A to different **Sections** of Note B must aggregate into one curved edge carrying `linkCount`. *(Pinned in Task 2)*
@@ -51,7 +52,7 @@
   - `data class Point2D(val x: Float, val y: Float)`
   - `data class LayoutTreeNode(val id: NoteId, val title: String, val depth: Int, val isCollapsed: Boolean, val hiddenChildCount: Int, val children: List<LayoutTreeNode>)`
   - `data class LaidOutBlob(val id: NoteId, val title: String, val depth: Int, val center: Point2D, val radius: Float, val isContainer: Boolean, val isCollapsed: Boolean, val hiddenChildCount: Int, val contour: List<Point2D>)`
-  - `object BlobGraphLayoutEngine { fun layout(roots: List<LayoutTreeNode>, edges: List<ProjectedEdge>): GraphScene }`
+  - `object BlobGraphLayoutEngine { fun layout(roots: List<LayoutTreeNode>, edges: List<ProjectedEdge>): GraphScene; fun deformFluidBlob(blob: LaidOutBlob, timeSec: Float, maxAmplitude: Float = 8f): List<Point2D> }`
 
 - [ ] **Step 1: Write failing `BlobGraphLayoutEngineTest.kt` (Review Focus #1 & #3)**
 
@@ -59,8 +60,8 @@ Assert:
 - **Review Focus #3:** Empty `roots` -> empty `GraphScene` with finite bounds; single root -> 1 node at `(0, 0)` with finite radius > 0.
 - **Review Focus #1:** 4-level chain `Math -> Linear Algebra -> Eigenvalues -> Spectral Theorem` plus sibling `Calculus -> Integrals`:
   - Every child circle `(cx, cy, r)` lies strictly inside its parent circle (`dist(parent, child) + child.r <= parent.r - PADDING`).
-  - Sibling roots `Math` and `Calculus` do not overlap (`dist(Math, Calculus) >= Math.r + Calculus.r`).
-  - Every container **Blob** has a closed smooth `contour` (`contour.size >= 16`) with all points strictly outside its child circles and finite coordinates.
+  - Sibling roots `Math` and `Calculus` do not overlap (`dist(Math, Calculus) >= Math.r + Calculus.r + 2 * MAX_FLUID_AMPLITUDE`).
+  - Every container **Blob** has a closed smooth `contour` (`contour.size >= 16`) with finite coordinates, AND sampling `deformFluidBlob(blob, timeSec)` across multiple phases (`0f`, `1.25f`, `3.7f`, `9.1f`) produces genuinely moving (non-identical) smooth contours whose points all remain strictly outside child circles and never cross sibling bounds.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -69,7 +70,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `GraphModels.kt` and `BlobGraphLayoutEngine.kt`**
 
-Bottom-up recursive packing: leaves get fixed radius `LEAF_RADIUS (28f)`; each parent packs its children using deterministic golden-angle spiral placement + iterative circle separation until zero sibling overlap, computes minimal enclosing circle + `BLOB_PADDING (36f)` + top label clearance, then generates an organic smooth closed contour by sampling padded hull/outer child points and applying 3 rounds of Chaikin corner-cutting (smooth organic blob silhouette, zero sharp corners).
+Bottom-up recursive packing: leaves get fixed radius `LEAF_RADIUS (28f)`; each parent packs its children using deterministic golden-angle spiral placement + iterative circle separation until zero sibling overlap (including `2 * MAX_FLUID_AMPLITUDE` breathing clearance), computes minimal enclosing circle + `BLOB_PADDING (36f)` + top label clearance, then generates an organic smooth closed contour by sampling padded hull/outer child points and applying 3 rounds of Chaikin corner-cutting. Implement `deformFluidBlob(blob, timeSec, maxAmplitude)` by displacing each contour vertex along its outward radial/normal direction using 3 smooth low-frequency periodic harmonics (`sin(2θ + ω₁t + φ)`, `sin(3θ - ω₂t + φ)`, `sin(5θ + ω₃t)`) seeded deterministically from `blob.id.value.hashCode()` and strictly clamped to `[-maxAmplitude * 0.4f, +maxAmplitude]` so containment and sibling separation hold at every frame `t`.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -184,7 +185,7 @@ git commit -m "feat: add GraphHitTester and viewport camera fit logic"
 
 - [ ] **Step 1: Implement `BlobGraphScreen.kt` and wire into `SketchfyDesktopApp.kt`**
 
-Render organic filled `Path` contours outer-to-inner (depth-based translucent dark-mode palettes), title badges + `−`/`+` collapse pills on parent **Blobs**, curved quadratic Bezier **Link** edges with subtle arrowheads (and edge count badge when `linkCount > 1`), hover highlight dimming non-neighbors, pan + wheel/pinch zoom, and floating top bar (`Global` / `Local` toggle, `Fit View`, `Close`).
+Render fluid organic filled `Path` contours outer-to-inner driven by a 60 fps `withFrameNanos` clock calling `BlobGraphLayoutEngine.deformFluidBlob(blob, timeSec)` (plus smooth spring interpolation of positions/radii when collapsing/expanding **Blobs** and subtle interactive wobble on hover/drag), depth-based translucent Catppuccin Mocha palettes, title badges + `−`/`+` collapse pills on parent **Blobs**, curved quadratic Bezier **Link** edges with subtle arrowheads (and edge count badge when `linkCount > 1`), hover highlight dimming non-neighbors, pan + wheel/pinch zoom, and floating top bar (`Global` / `Local` toggle, `Fit View`, `Close`).
 
 - [ ] **Step 2: Build and run all tests**
 

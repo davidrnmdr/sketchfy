@@ -29,7 +29,7 @@ Study **Notes** sync seamlessly between a **Windows** desktop PC (where math han
 - **Dark-mode-only aesthetic:** Both the app chrome and **Ink Canvases** use a single canonical Dark Mode (dark paper with crisp light/colored ink), ensuring identical appearance across Windows, Android, and exports without color inversion.
 - **Live Notion-style block editor with discoverable UI:** Block-level edit/render toggle (focused block edits Markdown/LaTeX/`[[Link]]` syntax in native `BasicTextField` with live `[[` and `/` popups; unfocused blocks render Skia LaTeX + clickable **Link** chips) paired with point-and-click UI (right-click context menu, `+` insert button, `/` menu, Android formatting toolbar) and an always-accessible **`?` Shortcuts & Commands panel**.
 - **Resilient Section Linking & Backlinks:** `[[Note]]` and `[[Note#Section]]` autocomplete backed by stable IDs so renaming a **Note** or heading never breaks existing **Links**, plus a collapsible **Backlinks** panel on every **Note**.
-- **Organic Euler-Blob Graph:** Parent **Notes** render as nested organic **Blobs** enclosing child **Notes**, with curved edges for explicit **Links**, collapse/expand on **Blobs**, and Global + Local graph modes.
+- **Fluid Organic Euler-Blob Graph:** Parent **Notes** render as **fluid, gently moving organic Blobs** (living membrane motion + smooth morphing on collapse/expand, not static rigid shapes) enclosing child **Notes**, with curved edges for explicit **Links**, collapse/expand on **Blobs**, and Global + Local graph modes.
 - **Daily study essentials:** `Ctrl+K` quick search across **Notes** & **Sections**, **Image Blocks** (paste/insert textbook screenshots), and soft-delete **Trash**.
 - **Offline-first serverless sync:** Local SQLite cache on Windows & Android syncing directly with the user's personal Google Drive via **Google Drive API v3** (no custom backend server, \$0 recurring cost), plus one-click local export.
 
@@ -169,7 +169,7 @@ Every entity uses a client-generated UUIDv4 (or UUIDv7) so offline creation on b
 
 - **Shared Skia Canvas** across Windows & Android with smooth pan, zoom (mouse wheel / pinch), and tap/click hit-testing.
 - **Visual representation:**
-  - Top-level **Notes** with children render as organic smooth **Blobs** (tinted translucent fills with crisp borders and a clickable title badge).
+  - Top-level **Notes** with children render as **fluid, continuously undulating organic Blobs** (tinted translucent fills with crisp borders and a clickable title badge). Rather than rigid static polygons, each **Blob**'s membrane breathes/shifts smoothly at 60 fps using bounded low-frequency harmonics (constrained strictly within its padding margin so children never clip out and sibling **Blobs** never collide) and morphs smoothly on collapse/expand or drag interaction.
   - Child **Notes** sit inside their parent's **Blob**; if a child itself has children, it renders as a nested inner **Blob** (strict Euler tree hierarchy, no partial overlaps in v1).
   - Leaf **Notes** render as clean labeled nodes inside their parent **Blob** (or standalone if top-level with no children).
   - Explicit **Links** (Note-to-Note or Note-to-Section) render as curved Bezier edges with subtle arrowheads connecting the source and target **Notes** (highlighting connected nodes and edges on hover/selection).

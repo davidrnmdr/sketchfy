@@ -1,6 +1,6 @@
 # Nested Euler-blob Graph visualization
 
-Sketchfy's **Graph** represents parent-child **Note** nesting as nested organic **Blobs** (Euler-diagram containment) while rendering explicit **Links** as curved edges across or within **Blobs**, with collapse/expand controls and a Global/Local toggle.
+Sketchfy's **Graph** represents parent-child **Note** nesting as **fluid, continuously undulating organic Blobs** (Euler-diagram containment with gentle living membrane motion and smooth collapse/expand morphing, never rigid static shapes) while rendering explicit **Links** as curved edges across or within **Blobs**, with collapse/expand controls and a Global/Local toggle.
 
 ## Considered Options
 
@@ -10,4 +10,5 @@ Sketchfy's **Graph** represents parent-child **Note** nesting as nested organic 
 ## Consequences
 
 - Graph layout requires hierarchical containment (e.g., nested force/pack layout with smooth contour hulls around each parent **Note**'s descendants) rather than an off-the-shelf flat force layout.
+- Fluid contour deformation must be bounded inside each **Blob**'s safety padding band so undulating membranes never clip child nodes or collide with sibling **Blobs**.
 - Collapsing a **Blob** hides its descendants and aggregates their cross-links onto the collapsed node so large study vaults remain readable.

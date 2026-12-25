@@ -45,5 +45,5 @@ An interactive map of **Notes** rendered as nested organic **Blobs** for parent-
 _Avoid_: Mind Map, Network View
 
 **Blob**:
-An organic contour shape in the **Graph** representing a parent **Note** and enclosing its child **Notes** (and nested inner **Blobs**), collapsible into a single node.
+A fluid, softly undulating organic contour shape in the **Graph** representing a parent **Note** and enclosing its child **Notes** (and nested inner **Blobs**), collapsible into a single node.
 _Avoid_: Circle, Cluster, Group, Venn Ring
