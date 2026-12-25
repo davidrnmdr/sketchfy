@@ -15,8 +15,8 @@ data class StylusSpikeSnapshot(
 
 fun strokeWidthPx(
     pressure: Float,
-    minWidthPx: Float = 1.5f,
-    maxWidthPx: Float = 10f,
+    minWidthPx: Float = 0.8f,
+    maxWidthPx: Float = 3.6f,
 ): Float {
     val clamped = pressure.coerceIn(0f, 1f)
     return minWidthPx + (maxWidthPx - minWidthPx) * clamped

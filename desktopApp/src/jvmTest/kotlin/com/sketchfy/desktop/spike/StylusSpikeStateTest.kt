@@ -88,10 +88,10 @@ class StylusSpikeStateTest {
         assertEquals(1, afterTap.completedStrokes.single().size)
         assertEquals(0.8f, afterTap.completedStrokes.single().single().pressure)
 
-        assertEquals(1.5f, strokeWidthPx(0f))
-        assertEquals(10f, strokeWidthPx(1f))
-        assertEquals(1.5f, strokeWidthPx(-0.5f))
-        assertEquals(10f, strokeWidthPx(2.0f))
+        assertEquals(0.8f, strokeWidthPx(0f))
+        assertEquals(3.6f, strokeWidthPx(1f))
+        assertEquals(0.8f, strokeWidthPx(-0.5f))
+        assertEquals(3.6f, strokeWidthPx(2.0f))
     }
 
     @Test
