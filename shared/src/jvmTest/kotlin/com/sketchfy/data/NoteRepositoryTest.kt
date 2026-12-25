@@ -1,0 +1,314 @@
+package com.sketchfy.data
+
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.sketchfy.db.SketchfyDatabase
+import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.CodeBlock
+import com.sketchfy.domain.model.HeadingBlock
+import com.sketchfy.domain.model.Note
+import com.sketchfy.domain.model.NoteId
+import com.sketchfy.domain.model.TextBlock
+import com.sketchfy.domain.model.TextStyle
+import java.nio.file.Files
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class NoteRepositoryTest {
+    private lateinit var driver: JdbcSqliteDriver
+    private lateinit var db: SketchfyDatabase
+    private lateinit var repository: NoteRepository
+    private var nowMs: Long = 1_000L
+
+    @BeforeTest
+    fun setUp() {
+        driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        SketchfyDatabase.Schema.create(driver)
+        db = SketchfyDatabase(driver)
+        nowMs = 1_000L
+        repository = NoteRepository(db = db, clock = { nowMs })
+    }
+
+    @AfterTest
+    fun tearDown() {
+        driver.close()
+    }
+
+    @Test
+    fun saveNoteIndexesTitleHeadingsTextCodeAndExtractsLinks() {
+        val targetId = NoteId("note-target")
+        val targetSectionId = BlockId("sec-target")
+        val sourceId = NoteId("note-source")
+
+        val targetNote = Note(
+            id = targetId,
+            parentNoteId = null,
+            title = "Spectral Theory",
+            sortOrder = 0.0,
+            blocks = listOf(
+                HeadingBlock(id = targetSectionId, level = 1, updatedAtEpochMs = 1_000L, text = "Orthogonal Diagonalization"),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+        )
+        val sourceNote = Note(
+            id = sourceId,
+            parentNoteId = null,
+            title = "Matrix Notes",
+            sortOrder = 1.0,
+            blocks = listOf(
+                HeadingBlock(id = BlockId("h-1"), level = 2, updatedAtEpochMs = 1_000L, text = "Gram-Schmidt Process"),
+                TextBlock(
+                    id = BlockId("t-1"),
+                    style = TextStyle.PARAGRAPH,
+                    updatedAtEpochMs = 1_000L,
+                    text = "See [[note:note-target#sec-target]] for details on orthonormal bases.",
+                ),
+                CodeBlock(
+                    id = BlockId("c-1"),
+                    updatedAtEpochMs = 1_000L,
+                    language = "kotlin",
+                    code = "fun qrFactorize(matrix: Matrix) = decompose(matrix)",
+                ),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+        )
+
+        repository.saveNote(targetNote)
+        repository.saveNote(sourceNote)
+
+        assertEquals(sourceNote, repository.getNote(sourceId))
+        assertTrue(repository.search("Matrix").any { it.noteId == sourceId })
+        assertTrue(repository.search("Gram").any { it.noteId == sourceId && it.sectionId == BlockId("h-1") })
+        assertTrue(repository.search("orthonormal").any { it.noteId == sourceId })
+        assertTrue(repository.search("qrFactorize").any { it.noteId == sourceId })
+
+        val backlinks = repository.getBacklinks(targetId)
+        assertEquals(1, backlinks.size)
+        assertEquals(sourceId, backlinks.single().sourceNoteId)
+        assertEquals("Matrix Notes", backlinks.single().sourceTitle)
+        assertEquals(targetSectionId, backlinks.single().targetSectionId)
+
+        assertEquals(listOf(sourceId to targetId), repository.listActiveLinkEdges())
+    }
+
+    @Test
+    fun subtreeSoftDeleteHidesFromActiveAndSearchAndRestoreRestoresHierarchy() {
+        val mathId = NoteId("math")
+        val laId = NoteId("linear-algebra")
+        val eigenId = NoteId("eigenvalues")
+
+        repository.saveNote(
+            Note(
+                id = mathId,
+                parentNoteId = null,
+                title = "Math",
+                sortOrder = 0.0,
+                blocks = emptyList(),
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+            ),
+        )
+        repository.saveNote(
+            Note(
+                id = laId,
+                parentNoteId = mathId,
+                title = "Linear Algebra",
+                sortOrder = 0.0,
+                blocks = emptyList(),
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+            ),
+        )
+        repository.saveNote(
+            Note(
+                id = eigenId,
+                parentNoteId = laId,
+                title = "Eigenvalues",
+                sortOrder = 0.0,
+                blocks = listOf(
+                    TextBlock(
+                        id = BlockId("e-1"),
+                        style = TextStyle.PARAGRAPH,
+                        updatedAtEpochMs = 1_000L,
+                        text = "Characteristic polynomial of Eigenvalues",
+                    ),
+                ),
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+            ),
+        )
+
+        nowMs = 2_000L
+        repository.softDeleteSubtree(mathId)
+
+        assertTrue(repository.listActiveNotes().isEmpty())
+        assertEquals(3, repository.listTrashedNotes().size)
+        assertTrue(repository.search("Eigenvalues").isEmpty())
+
+        nowMs = 3_000L
+        repository.restoreSubtree(mathId)
+
+        val activeById = repository.listActiveNotes().associateBy { it.id }
+        assertEquals(3, activeById.size)
+        assertTrue(repository.listTrashedNotes().isEmpty())
+        assertNull(activeById.getValue(mathId).parentNoteId)
+        assertEquals(mathId, activeById.getValue(laId).parentNoteId)
+        assertEquals(laId, activeById.getValue(eigenId).parentNoteId)
+        assertTrue(repository.search("Eigenvalues").any { it.noteId == eigenId })
+    }
+
+    @Test
+    fun renameResilientSectionLinksReflectRenamesAndHandleMissingTargetsGracefully() {
+        val noteAId = NoteId("note-a")
+        val noteBId = NoteId("note-b")
+        val sectionB1 = BlockId("b-1")
+
+        val noteB = Note(
+            id = noteBId,
+            parentNoteId = null,
+            title = "Linear Algebra",
+            sortOrder = 0.0,
+            blocks = listOf(
+                HeadingBlock(id = sectionB1, level = 1, updatedAtEpochMs = 1_000L, text = "Spectral Theorem"),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+        )
+        val noteA = Note(
+            id = noteAId,
+            parentNoteId = null,
+            title = "Study Guide",
+            sortOrder = 1.0,
+            blocks = listOf(
+                TextBlock(
+                    id = BlockId("a-1"),
+                    style = TextStyle.PARAGRAPH,
+                    updatedAtEpochMs = 1_000L,
+                    text = "Review [[note:note-b#b-1]] before exam.",
+                ),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+        )
+
+        repository.saveNote(noteB)
+        repository.saveNote(noteA)
+
+        val initial = repository.resolveLinkLabel(noteBId, sectionB1)
+        assertEquals(ResolvedLink("Linear Algebra › Spectral Theorem", isResolved = true), initial)
+
+        val renamedB = noteB.copy(
+            title = "Linear Algebra 2",
+            blocks = listOf(
+                HeadingBlock(id = sectionB1, level = 1, updatedAtEpochMs = 2_000L, text = "Real Spectral Theorem"),
+            ),
+            updatedAtEpochMs = 2_000L,
+        )
+        repository.saveNote(renamedB)
+
+        val afterRename = repository.resolveLinkLabel(noteBId, sectionB1)
+        assertEquals(ResolvedLink("Linear Algebra 2 › Real Spectral Theorem", isResolved = true), afterRename)
+
+        val missingSection = repository.resolveLinkLabel(noteBId, BlockId("non-existent-section"))
+        assertFalse(missingSection.isResolved)
+
+        repository.purgeNote(noteBId)
+
+        val afterPurge = repository.resolveLinkLabel(noteBId, sectionB1)
+        assertFalse(afterPurge.isResolved)
+        assertNull(repository.getNote(noteBId))
+    }
+
+    @Test
+    fun fts5SanitizationHandlesMathAndPunctuationQueriesWithoutException() {
+        val noteId = NoteId("eigen-note")
+        repository.saveNote(
+            Note(
+                id = noteId,
+                parentNoteId = null,
+                title = "Eigenvalues",
+                sortOrder = 0.0,
+                blocks = listOf(
+                    TextBlock(
+                        id = BlockId("b-1"),
+                        style = TextStyle.PARAGRAPH,
+                        updatedAtEpochMs = 1_000L,
+                        text = "Eigenvalue equation for matrix A with x^2",
+                    ),
+                ),
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+            ),
+        )
+
+        val hits = repository.search("\"Eigen* - (A) \$x^2\$\"")
+        assertNotNull(hits)
+        assertTrue(hits.any { it.noteId == noteId })
+
+        assertTrue(repository.search("\"\"\" --- *** ((())) \$\$\$").isEmpty())
+        assertTrue(repository.search("   ").isEmpty())
+        assertTrue(repository.search("NOT OR AND NEAR").isEmpty())
+    }
+
+    @Test
+    fun reparentNoteRejectsSelfAndDescendantCycles() {
+        val mathId = NoteId("math")
+        val laId = NoteId("linear-algebra")
+        val eigenId = NoteId("eigenvalues")
+
+        repository.saveNote(Note(mathId, null, "Math", 0.0, emptyList(), 1_000L, 1_000L))
+        repository.saveNote(Note(laId, mathId, "Linear Algebra", 0.0, emptyList(), 1_000L, 1_000L))
+        repository.saveNote(Note(eigenId, laId, "Eigenvalues", 0.0, emptyList(), 1_000L, 1_000L))
+
+        assertTrue(repository.reparentNote(mathId, mathId, 0.0).isFailure)
+        assertTrue(repository.reparentNote(mathId, eigenId, 0.0).isFailure)
+        assertTrue(repository.reparentNote(mathId, laId, 0.0).isFailure)
+
+        val validReparent = repository.reparentNote(eigenId, mathId, 5.0)
+        assertTrue(validReparent.isSuccess)
+        val updated = repository.getNote(eigenId)
+        assertNotNull(updated)
+        assertEquals(mathId, updated.parentNoteId)
+        assertEquals(5.0, updated.sortOrder)
+    }
+
+    @Test
+    fun desktopDriverFactoryPersistsNotesAcrossReopen() {
+        val tempDir = Files.createTempDirectory("sketchfy-db-test")
+        try {
+            val dbPath = tempDir.resolve("vault").resolve("sketchfy.db")
+            val noteId = NoteId("persisted-note")
+            val note = Note(
+                id = noteId,
+                parentNoteId = null,
+                title = "Persisted",
+                sortOrder = 0.0,
+                blocks = listOf(
+                    TextBlock(BlockId("b-1"), TextStyle.PARAGRAPH, 1_000L, "Saved to disk"),
+                ),
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+            )
+
+            DesktopDriverFactory.createDriver(dbPath).use { firstDriver ->
+                val repo = NoteRepository(SketchfyDatabase(firstDriver)) { 1_000L }
+                repo.saveNote(note)
+            }
+
+            DesktopDriverFactory.createDriver(dbPath).use { secondDriver ->
+                val repo = NoteRepository(SketchfyDatabase(secondDriver)) { 2_000L }
+                assertEquals(note, repo.getNote(noteId))
+                assertTrue(repo.search("Saved").any { it.noteId == noteId })
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+}

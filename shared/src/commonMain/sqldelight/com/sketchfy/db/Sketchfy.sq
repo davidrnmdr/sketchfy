@@ -1,0 +1,136 @@
+CREATE TABLE notes (
+    id TEXT NOT NULL PRIMARY KEY,
+    parent_note_id TEXT,
+    title TEXT NOT NULL,
+    sort_order REAL NOT NULL,
+    blocks_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER
+);
+
+CREATE INDEX idx_notes_parent ON notes(parent_note_id);
+CREATE INDEX idx_notes_deleted ON notes(deleted_at);
+
+CREATE TABLE note_links (
+    source_note_id TEXT NOT NULL,
+    target_note_id TEXT NOT NULL,
+    target_section_id TEXT,
+    snippet TEXT NOT NULL,
+    FOREIGN KEY (source_note_id) REFERENCES notes(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_note_links_source ON note_links(source_note_id);
+CREATE INDEX idx_note_links_target ON note_links(target_note_id);
+
+CREATE VIRTUAL TABLE notes_fts USING fts5(
+    note_id UNINDEXED,
+    section_id UNINDEXED,
+    title,
+    body
+);
+
+CREATE TABLE sync_dirty (
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (entity_type, entity_id)
+);
+
+CREATE TABLE sync_state (
+    key TEXT NOT NULL PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+upsertNote:
+INSERT INTO notes(id, parent_note_id, title, sort_order, blocks_json, created_at, updated_at, deleted_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+    parent_note_id = excluded.parent_note_id,
+    title = excluded.title,
+    sort_order = excluded.sort_order,
+    blocks_json = excluded.blocks_json,
+    updated_at = excluded.updated_at,
+    deleted_at = excluded.deleted_at;
+
+selectNoteById:
+SELECT * FROM notes WHERE id = ?;
+
+selectActiveNotes:
+SELECT * FROM notes WHERE deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC;
+
+selectTrashedNotes:
+SELECT * FROM notes WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, sort_order ASC;
+
+selectParentId:
+SELECT parent_note_id FROM notes WHERE id = ?;
+
+selectChildIds:
+SELECT id FROM notes WHERE parent_note_id = ?;
+
+updateNoteParentAndOrder:
+UPDATE notes SET parent_note_id = ?, sort_order = ?, updated_at = ? WHERE id = ?;
+
+updateNoteDeletedAt:
+UPDATE notes SET deleted_at = ?, updated_at = ? WHERE id = ?;
+
+deleteNoteById:
+DELETE FROM notes WHERE id = ?;
+
+deleteLinksForSource:
+DELETE FROM note_links WHERE source_note_id = ?;
+
+insertNoteLink:
+INSERT INTO note_links(source_note_id, target_note_id, target_section_id, snippet)
+VALUES (?, ?, ?, ?);
+
+selectBacklinks:
+SELECT
+    nl.source_note_id,
+    n.title AS source_title,
+    nl.target_section_id,
+    nl.snippet
+FROM note_links nl
+INNER JOIN notes n ON n.id = nl.source_note_id
+WHERE nl.target_note_id = ? AND n.deleted_at IS NULL
+ORDER BY n.title ASC;
+
+selectActiveLinkEdges:
+SELECT DISTINCT nl.source_note_id, nl.target_note_id
+FROM note_links nl
+INNER JOIN notes src ON src.id = nl.source_note_id AND src.deleted_at IS NULL
+INNER JOIN notes tgt ON tgt.id = nl.target_note_id AND tgt.deleted_at IS NULL
+ORDER BY nl.source_note_id ASC, nl.target_note_id ASC;
+
+deleteFtsForNote:
+DELETE FROM notes_fts WHERE note_id = ?;
+
+insertFtsEntry:
+INSERT INTO notes_fts(note_id, section_id, title, body)
+VALUES (?, ?, ?, ?);
+
+searchNotes:
+SELECT
+    notes_fts.note_id,
+    notes_fts.section_id,
+    notes_fts.title,
+    snippet(notes_fts, -1, '', '', '…', 16) AS snippet
+FROM notes_fts
+INNER JOIN notes ON notes.id = notes_fts.note_id
+WHERE notes.deleted_at IS NULL AND notes_fts MATCH :query
+ORDER BY bm25(notes_fts) ASC;
+
+upsertSyncDirty:
+INSERT INTO sync_dirty(entity_type, entity_id, updated_at)
+VALUES (?, ?, ?)
+ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+    updated_at = excluded.updated_at;
+
+selectSyncState:
+SELECT value FROM sync_state WHERE key = ?;
+
+upsertSyncState:
+INSERT INTO sync_state(key, value)
+VALUES (?, ?)
+ON CONFLICT(key) DO UPDATE SET
+    value = excluded.value;

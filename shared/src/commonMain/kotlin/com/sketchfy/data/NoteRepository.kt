@@ -1,0 +1,366 @@
+package com.sketchfy.data
+
+import com.sketchfy.db.Notes
+import com.sketchfy.db.SketchfyDatabase
+import com.sketchfy.domain.markdown.InlineMarkupParser
+import com.sketchfy.domain.model.Block
+import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.CodeBlock
+import com.sketchfy.domain.model.HeadingBlock
+import com.sketchfy.domain.model.ImageBlock
+import com.sketchfy.domain.model.InkCanvasBlock
+import com.sketchfy.domain.model.Note
+import com.sketchfy.domain.model.NoteId
+import com.sketchfy.domain.model.SketchfyJson
+import com.sketchfy.domain.model.TextBlock
+import kotlinx.serialization.encodeToString
+
+data class SearchHit(
+    val noteId: NoteId,
+    val sectionId: BlockId?,
+    val title: String,
+    val snippet: String,
+)
+
+data class BacklinkRecord(
+    val sourceNoteId: NoteId,
+    val sourceTitle: String,
+    val targetSectionId: BlockId?,
+    val snippet: String,
+)
+
+data class ResolvedLink(
+    val title: String,
+    val isResolved: Boolean,
+)
+
+class NoteRepository(
+    private val db: SketchfyDatabase,
+    private val clock: () -> Long,
+) {
+    private val queries = db.sketchfyQueries
+
+    fun saveNote(note: Note, markDirty: Boolean = true) {
+        val blocksJson = SketchfyJson.encodeToString(note.blocks)
+        db.transaction {
+            queries.upsertNote(
+                id = note.id.value,
+                parent_note_id = note.parentNoteId?.value,
+                title = note.title,
+                sort_order = note.sortOrder,
+                blocks_json = blocksJson,
+                created_at = note.createdAtEpochMs,
+                updated_at = note.updatedAtEpochMs,
+                deleted_at = note.deletedAtEpochMs,
+            )
+            rebuildLinks(note)
+            rebuildFts(note)
+            if (markDirty) {
+                markNoteDirty(note.id)
+            }
+        }
+    }
+
+    fun getNote(id: NoteId): Note? =
+        queries.selectNoteById(id.value).executeAsOneOrNull()?.toDomain()
+
+    fun listActiveNotes(): List<Note> =
+        queries.selectActiveNotes().executeAsList().map { it.toDomain() }
+
+    fun listTrashedNotes(): List<Note> =
+        queries.selectTrashedNotes().executeAsList().map { row ->
+            toDomainNote(
+                id = row.id,
+                parentNoteId = row.parent_note_id,
+                title = row.title,
+                sortOrder = row.sort_order,
+                blocksJson = row.blocks_json,
+                createdAt = row.created_at,
+                updatedAt = row.updated_at,
+                deletedAt = row.deleted_at,
+            )
+        }
+
+    fun reparentNote(id: NoteId, newParentId: NoteId?, newSortOrder: Double): Result<Unit> {
+        if (queries.selectNoteById(id.value).executeAsOneOrNull() == null) {
+            return Result.failure(IllegalArgumentException("Note not found: ${id.value}"))
+        }
+        if (newParentId == id) {
+            return Result.failure(IllegalArgumentException("Cannot reparent note onto itself: ${id.value}"))
+        }
+        if (newParentId != null) {
+            if (queries.selectNoteById(newParentId.value).executeAsOneOrNull() == null) {
+                return Result.failure(IllegalArgumentException("Parent note not found: ${newParentId.value}"))
+            }
+            if (isDescendant(candidateAncestor = id, startNode = newParentId)) {
+                return Result.failure(
+                    IllegalArgumentException("Cycle detected: cannot reparent ${id.value} under descendant ${newParentId.value}"),
+                )
+            }
+        }
+
+        val now = clock()
+        db.transaction {
+            queries.updateNoteParentAndOrder(
+                parent_note_id = newParentId?.value,
+                sort_order = newSortOrder,
+                updated_at = now,
+                id = id.value,
+            )
+            markNoteDirty(id, now)
+        }
+        return Result.success(Unit)
+    }
+
+    fun softDeleteSubtree(id: NoteId) {
+        val subtreeIds = collectSubtreeIds(id)
+        if (subtreeIds.isEmpty()) return
+        val now = clock()
+        db.transaction {
+            for (noteId in subtreeIds) {
+                queries.updateNoteDeletedAt(deleted_at = now, updated_at = now, id = noteId.value)
+                queries.deleteFtsForNote(noteId.value)
+                markNoteDirty(noteId, now)
+            }
+        }
+    }
+
+    fun restoreSubtree(id: NoteId) {
+        val subtreeIds = collectSubtreeIds(id)
+        if (subtreeIds.isEmpty()) return
+        val now = clock()
+        db.transaction {
+            for (noteId in subtreeIds) {
+                queries.updateNoteDeletedAt(deleted_at = null, updated_at = now, id = noteId.value)
+                val restored = queries.selectNoteById(noteId.value).executeAsOneOrNull()?.toDomain()
+                if (restored != null) {
+                    rebuildFts(restored)
+                }
+                markNoteDirty(noteId, now)
+            }
+        }
+    }
+
+    fun purgeNote(id: NoteId) {
+        val now = clock()
+        db.transaction {
+            queries.deleteFtsForNote(id.value)
+            queries.deleteLinksForSource(id.value)
+            queries.deleteNoteById(id.value)
+            markNoteDirty(id, now)
+        }
+    }
+
+    fun search(query: String): List<SearchHit> {
+        val sanitized = sanitizeFtsQuery(query) ?: return emptyList()
+        return queries.searchNotes(sanitized).executeAsList().mapNotNull { row ->
+            val noteId = row.note_id ?: return@mapNotNull null
+            SearchHit(
+                noteId = NoteId(noteId),
+                sectionId = row.section_id?.takeIf { it.isNotEmpty() }?.let(::BlockId),
+                title = row.title.orEmpty(),
+                snippet = row.snippet.orEmpty(),
+            )
+        }
+    }
+
+    fun getBacklinks(targetNoteId: NoteId): List<BacklinkRecord> =
+        queries.selectBacklinks(targetNoteId.value).executeAsList().map { row ->
+            BacklinkRecord(
+                sourceNoteId = NoteId(row.source_note_id),
+                sourceTitle = row.source_title,
+                targetSectionId = row.target_section_id?.let(::BlockId),
+                snippet = row.snippet,
+            )
+        }
+
+    fun listActiveLinkEdges(): List<Pair<NoteId, NoteId>> =
+        queries.selectActiveLinkEdges().executeAsList().map { row ->
+            NoteId(row.source_note_id) to NoteId(row.target_note_id)
+        }
+
+    fun resolveLinkLabel(targetNoteId: NoteId, targetSectionId: BlockId?): ResolvedLink {
+        val targetNote = getNote(targetNoteId)
+        if (targetNote == null || targetNote.deletedAtEpochMs != null) {
+            return ResolvedLink(title = "Missing Note", isResolved = false)
+        }
+        if (targetSectionId == null) {
+            return ResolvedLink(title = targetNote.title, isResolved = true)
+        }
+        val heading = targetNote.blocks
+            .filterIsInstance<HeadingBlock>()
+            .firstOrNull { it.id == targetSectionId }
+            ?: return ResolvedLink(title = targetNote.title, isResolved = false)
+        return ResolvedLink(
+            title = "${targetNote.title} › ${heading.text}",
+            isResolved = true,
+        )
+    }
+
+    private fun isDescendant(candidateAncestor: NoteId, startNode: NoteId): Boolean {
+        val visited = mutableSetOf<String>()
+        var current: String? = startNode.value
+        while (current != null && visited.add(current)) {
+            if (current == candidateAncestor.value) return true
+            current = queries.selectParentId(current).executeAsOneOrNull()?.parent_note_id
+        }
+        return false
+    }
+
+    private fun collectSubtreeIds(rootId: NoteId): List<NoteId> {
+        if (queries.selectNoteById(rootId.value).executeAsOneOrNull() == null) {
+            return emptyList()
+        }
+        val result = mutableListOf<NoteId>()
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        queue.addLast(rootId.value)
+        visited.add(rootId.value)
+
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            result.add(NoteId(current))
+            for (childId in queries.selectChildIds(current).executeAsList()) {
+                if (visited.add(childId)) {
+                    queue.addLast(childId)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun rebuildLinks(note: Note) {
+        queries.deleteLinksForSource(note.id.value)
+        for (block in note.blocks) {
+            val rawText = when (block) {
+                is HeadingBlock -> block.text
+                is TextBlock -> block.text
+                is ImageBlock -> block.caption.orEmpty()
+                is CodeBlock, is InkCanvasBlock -> ""
+            }
+            if (rawText.isEmpty()) continue
+            val snippet = rawText.trim().take(MAX_SNIPPET_LENGTH)
+            for (link in InlineMarkupParser.extractLinks(rawText)) {
+                queries.insertNoteLink(
+                    source_note_id = note.id.value,
+                    target_note_id = link.targetNoteId.value,
+                    target_section_id = link.targetSectionId?.value,
+                    snippet = snippet,
+                )
+            }
+        }
+    }
+
+    private fun rebuildFts(note: Note) {
+        queries.deleteFtsForNote(note.id.value)
+        if (note.deletedAtEpochMs != null) return
+
+        val preamble = StringBuilder()
+        var currentSectionId: String? = null
+        var currentSectionTitle = note.title
+        val currentBody = StringBuilder()
+
+        fun flushSection() {
+            val sectionId = currentSectionId ?: return
+            queries.insertFtsEntry(
+                note_id = note.id.value,
+                section_id = sectionId,
+                title = currentSectionTitle,
+                body = currentBody.toString().trim(),
+            )
+            currentBody.clear()
+        }
+
+        for (block in note.blocks) {
+            when (block) {
+                is HeadingBlock -> {
+                    flushSection()
+                    currentSectionId = block.id.value
+                    currentSectionTitle = "${note.title} › ${block.text}"
+                }
+                is TextBlock -> appendText(if (currentSectionId == null) preamble else currentBody, block.text)
+                is CodeBlock -> appendText(if (currentSectionId == null) preamble else currentBody, block.code)
+                is ImageBlock -> block.caption?.let {
+                    appendText(if (currentSectionId == null) preamble else currentBody, it)
+                }
+                is InkCanvasBlock -> Unit
+            }
+        }
+        flushSection()
+
+        queries.insertFtsEntry(
+            note_id = note.id.value,
+            section_id = "",
+            title = note.title,
+            body = preamble.toString().trim(),
+        )
+    }
+
+    private fun appendText(target: StringBuilder, text: String) {
+        if (text.isBlank()) return
+        if (target.isNotEmpty()) target.append('\n')
+        target.append(text)
+    }
+
+    private fun markNoteDirty(id: NoteId, timestamp: Long = clock()) {
+        queries.upsertSyncDirty(
+            entity_type = ENTITY_TYPE_NOTE,
+            entity_id = id.value,
+            updated_at = timestamp,
+        )
+    }
+
+    private fun Notes.toDomain(): Note = toDomainNote(
+        id = id,
+        parentNoteId = parent_note_id,
+        title = title,
+        sortOrder = sort_order,
+        blocksJson = blocks_json,
+        createdAt = created_at,
+        updatedAt = updated_at,
+        deletedAt = deleted_at,
+    )
+
+    private fun toDomainNote(
+        id: String,
+        parentNoteId: String?,
+        title: String,
+        sortOrder: Double,
+        blocksJson: String,
+        createdAt: Long,
+        updatedAt: Long,
+        deletedAt: Long?,
+    ): Note = Note(
+        id = NoteId(id),
+        parentNoteId = parentNoteId?.let(::NoteId),
+        title = title,
+        sortOrder = sortOrder,
+        blocks = SketchfyJson.decodeFromString<List<Block>>(blocksJson),
+        createdAtEpochMs = createdAt,
+        updatedAtEpochMs = updatedAt,
+        deletedAtEpochMs = deletedAt,
+    )
+
+    companion object {
+        private const val ENTITY_TYPE_NOTE = "note"
+        private const val MAX_SNIPPET_LENGTH = 160
+
+        internal fun sanitizeFtsQuery(raw: String): String? {
+            val tokens = mutableListOf<String>()
+            val current = StringBuilder()
+            for (ch in raw) {
+                if (ch.isLetterOrDigit() || ch == '_') {
+                    current.append(ch)
+                } else if (current.isNotEmpty()) {
+                    tokens.add(current.toString())
+                    current.clear()
+                }
+            }
+            if (current.isNotEmpty()) {
+                tokens.add(current.toString())
+            }
+            if (tokens.isEmpty()) return null
+            return tokens.joinToString(separator = " ") { token -> "\"$token\"*" }
+        }
+    }
+}
