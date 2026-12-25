@@ -1,6 +1,7 @@
 package com.sketchfy.graph
 
 import com.sketchfy.domain.model.NoteId
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -681,5 +682,166 @@ class BlobGraphLayoutEngineTest {
         assertEquals(0.16f, edgeColorAlpha(connectedToHover = false, connectedToActive = false, anyHovered = true), EPS)
         assertEquals(0.16f, edgeColorAlpha(connectedToHover = false, connectedToActive = true, anyHovered = true), EPS)
         assertEquals(0.72f, edgeColorAlpha(connectedToHover = false, connectedToActive = false, anyHovered = false), EPS)
+    }
+
+    @Test
+    fun nestedContainerToChildContainerBowIsProportionalToShortSpan() {
+        val eigenvalues = leaf("eigenvalues", "Eigenvalues", depth = 2)
+        val linearAlgebra = container("linear-algebra", "Linear Algebra", depth = 1, children = listOf(eigenvalues))
+        val math = container("math", "Math", depth = 0, children = listOf(linearAlgebra))
+
+        val scene = BlobGraphLayoutEngine.layout(
+            roots = listOf(math),
+            edges = listOf(ProjectedEdge(NoteId("math"), NoteId("linear-algebra"), linkCount = 1)),
+        )
+        val byId = scene.blobs.associateBy { it.id }
+        val mathBlob = assertNotNull(byId[NoteId("math")])
+        val laBlob = assertNotNull(byId[NoteId("linear-algebra")])
+
+        val mathXs = FloatArray(mathBlob.contour.size)
+        val mathYs = FloatArray(mathBlob.contour.size)
+        val laXs = FloatArray(laBlob.contour.size)
+        val laYs = FloatArray(laBlob.contour.size)
+        val mathCount = BlobGraphLayoutEngine.deformFluidBlobInto(mathBlob, 0f, outXs = mathXs, outYs = mathYs)
+        val laCount = BlobGraphLayoutEngine.deformFluidBlobInto(laBlob, 0f, outXs = laXs, outYs = laYs)
+
+        val anchors = BlobGraphLayoutEngine.resolveEdgeMarginAnchors(
+            source = mathBlob,
+            target = laBlob,
+            sourceXs = mathXs,
+            sourceYs = mathYs,
+            sourceCount = mathCount,
+            targetXs = laXs,
+            targetYs = laYs,
+            targetCount = laCount,
+        )
+
+        assertFinitePoint(anchors.start)
+        assertFinitePoint(anchors.control)
+        assertFinitePoint(anchors.end)
+
+        val dx = anchors.end.x - anchors.start.x
+        val dy = anchors.end.y - anchors.start.y
+        val span = hypot(dx, dy)
+        assertTrue(span > 0f, "Expected positive span between nested containers, got $span")
+
+        // Perpendicular distance from control point to the start..end chord
+        val cross = abs((anchors.control.x - anchors.start.x) * dy - (anchors.control.y - anchors.start.y) * dx)
+        val perpBow = cross / span
+        assertTrue(perpBow.isFinite() && perpBow > 0f, "Expected positive finite perpendicular bow, got $perpBow")
+        assertTrue(
+            perpBow <= span * 0.25f,
+            "Expected proportional bow <= ${span * 0.25f} for short span $span, got $perpBow",
+        )
+    }
+
+    @Test
+    fun computeEdgeFanOffsetsLeavesFullCircleHubUnfanned() {
+        val source = blobAt("hub", Point2D(0f, 0f), radius = 40f)
+        val count = 20
+        val targets = (0 until count).map { idx ->
+            val angle = (-PI + idx * (2.0 * PI / count)).toFloat()
+            blobAt("t$idx", Point2D(cos(angle) * 300f, sin(angle) * 300f), radius = 28f)
+        }
+        val blobsById = (listOf(source) + targets).associateBy { it.id }
+        val edges = targets.map { target ->
+            LaidOutEdge(
+                sourceId = source.id,
+                targetId = target.id,
+                start = source.center,
+                control = BlobGraphLayoutEngine.computeEdgeControlPoint(source.center, target.center),
+                end = target.center,
+                linkCount = 1,
+            )
+        }
+
+        val offsets = BlobGraphLayoutEngine.computeEdgeFanOffsets(edges, blobsById)
+        assertEquals(count, offsets.size)
+        for (i in offsets.indices) {
+            assertEquals(0f, offsets[i], EPS, "Expected 0f offset for full-circle hub edge $i, got ${offsets[i]}")
+        }
+    }
+
+    @Test
+    fun computeEdgeFanOffsetsFansLargeSameDirectionClusterMonotonicallyWithoutStacking() {
+        val source = blobAt("source", Point2D(0f, 0f), radius = 40f)
+        val count = 10
+        val targets = (0 until count).map { idx ->
+            val angle = -0.05f + idx * 0.01f
+            blobAt("t$idx", Point2D(cos(angle) * 300f, sin(angle) * 300f), radius = 28f)
+        }
+        val blobsById = (listOf(source) + targets).associateBy { it.id }
+        val edges = targets.map { target ->
+            LaidOutEdge(
+                sourceId = source.id,
+                targetId = target.id,
+                start = source.center,
+                control = BlobGraphLayoutEngine.computeEdgeControlPoint(source.center, target.center),
+                end = target.center,
+                linkCount = 1,
+            )
+        }
+
+        val offsets = BlobGraphLayoutEngine.computeEdgeFanOffsets(edges, blobsById)
+        assertEquals(count, offsets.size)
+        for (i in offsets.indices) {
+            assertTrue(offsets[i].isFinite(), "Expected finite offset at $i")
+            assertTrue(abs(offsets[i]) <= 0.45f + EPS, "Expected |offset| <= 0.45f at $i, got ${offsets[i]}")
+            if (i > 0) {
+                assertTrue(
+                    offsets[i] > offsets[i - 1] + 1e-4f,
+                    "Expected strictly increasing offsets without stacking at $i: ${offsets[i - 1]} vs ${offsets[i]}",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun computeEdgeFanOffsetsFansEighteenEdgeTightClusterWithoutFullCircleFalsePositive() {
+        val source = blobAt("source", Point2D(0f, 0f), radius = 40f)
+        val count = 18
+        val targets = (0 until count).map { idx ->
+            blobAt("t$idx", Point2D(300f, 0f), radius = 28f)
+        }
+        val blobsById = (listOf(source) + targets).associateBy { it.id }
+        val edges = targets.map { target ->
+            LaidOutEdge(
+                sourceId = source.id,
+                targetId = target.id,
+                start = source.center,
+                control = BlobGraphLayoutEngine.computeEdgeControlPoint(source.center, target.center),
+                end = target.center,
+                linkCount = 1,
+            )
+        }
+
+        val offsets = BlobGraphLayoutEngine.computeEdgeFanOffsets(edges, blobsById)
+        assertEquals(count, offsets.size)
+        assertTrue(offsets.first() < -0.4f, "Expected tight 18-edge cluster to fan, got first=${offsets.first()}")
+        assertTrue(offsets.last() > 0.4f, "Expected tight 18-edge cluster to fan, got last=${offsets.last()}")
+        for (i in offsets.indices) {
+            assertTrue(abs(offsets[i]) <= 0.45f + EPS, "Expected |offset| <= 0.45f at $i, got ${offsets[i]}")
+            if (i > 0) {
+                assertTrue(
+                    offsets[i] > offsets[i - 1] + 1e-4f,
+                    "Expected strictly increasing offsets at $i: ${offsets[i - 1]} vs ${offsets[i]}",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun computeEdgeFanOffsetsSkipsSelfLinks() {
+        val source = blobAt("source", Point2D(0f, 0f), radius = 40f)
+        val target = blobAt("target", Point2D(300f, 0f), radius = 28f)
+        val blobsById = mapOf(source.id to source, target.id to target)
+        val edges = listOf(
+            LaidOutEdge(source.id, source.id, source.center, source.center, source.center, linkCount = 1),
+            LaidOutEdge(source.id, target.id, source.center, target.center, target.center, linkCount = 1),
+        )
+
+        val offsets = BlobGraphLayoutEngine.computeEdgeFanOffsets(edges, blobsById)
+        assertEquals(0f, offsets[0], EPS, "Self-link offset must remain 0f")
+        assertEquals(0f, offsets[1], EPS, "Single real outgoing edge must not fan against a self-link")
     }
 }

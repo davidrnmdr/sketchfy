@@ -863,7 +863,7 @@ private fun DrawScope.drawLinkEdge(
     val shaftEndX: Float
     val shaftEndY: Float
     if (hasTangent && span > ARROW_LENGTH) {
-        val pullback = ARROW_LENGTH * SHAFT_PULLBACK_RATIO
+        val pullback = minOf(ARROW_LENGTH * SHAFT_PULLBACK_RATIO, tanLen * 0.5f)
         shaftEndX = anchors.end.x - ux * pullback
         shaftEndY = anchors.end.y - uy * pullback
     } else {

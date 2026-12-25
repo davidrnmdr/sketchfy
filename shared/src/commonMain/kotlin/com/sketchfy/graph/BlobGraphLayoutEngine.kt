@@ -31,6 +31,7 @@ object BlobGraphLayoutEngine {
     private const val ORGANIC_RIPPLE_AMPLITUDE = 2.5f
     private const val EDGE_CURVE_RATIO = 0.14f
     private const val EDGE_CURVE_MIN = 14f
+    private const val EDGE_CURVE_SHORT_MIN_RATIO = 0.22f
     private const val EDGE_CURVE_MAX = 64f
     private const val EDGE_MIN_LENGTH = 1e-3f
     private const val RAY_PARALLEL_EPS = 1e-6f
@@ -170,7 +171,8 @@ object BlobGraphLayoutEngine {
         }
         val nx = -dy / dist
         val ny = dx / dist
-        val curveOffset = (dist * EDGE_CURVE_RATIO).coerceIn(EDGE_CURVE_MIN, EDGE_CURVE_MAX)
+        val minCurve = minOf(EDGE_CURVE_MIN, dist * EDGE_CURVE_SHORT_MIN_RATIO)
+        val curveOffset = (dist * EDGE_CURVE_RATIO).coerceIn(minCurve, EDGE_CURVE_MAX)
         return Point2D(midX + nx * curveOffset, midY + ny * curveOffset)
     }
 
@@ -298,6 +300,7 @@ object BlobGraphLayoutEngine {
         val grouped = LinkedHashMap<NoteId, MutableList<IndexedEdgeAngle>>()
         for (i in edges.indices) {
             val edge = edges[i]
+            if (edge.sourceId == edge.targetId) continue
             val source = blobsById[edge.sourceId] ?: continue
             val target = blobsById[edge.targetId] ?: continue
             val angle = baseOutgoingAngle(source, target)
@@ -324,6 +327,11 @@ object BlobGraphLayoutEngine {
             }
             clusters.add(current)
 
+            // Full-circle ring already covers 2π with no gap; skip fanning to avoid ±π crossover.
+            if (clusters.size == 1 && (group.first().angle + TWO_PI) - group.last().angle <= FAN_CLUSTER_THRESHOLD_RAD) {
+                continue
+            }
+
             if (clusters.size >= 2) {
                 val first = clusters.first()
                 val last = clusters.last()
@@ -339,9 +347,9 @@ object BlobGraphLayoutEngine {
             for (cluster in clusters) {
                 if (cluster.size < 2) continue
                 val half = (cluster.size - 1) * 0.5f
+                val step = minOf(FAN_STEP_RAD, FAN_MAX_OFFSET_RAD / half)
                 for (k in cluster.indices) {
-                    val offset = ((k - half) * FAN_STEP_RAD).coerceIn(-FAN_MAX_OFFSET_RAD, FAN_MAX_OFFSET_RAD)
-                    offsets[cluster[k].edgeIndex] = offset
+                    offsets[cluster[k].edgeIndex] = ((k - half) * step).coerceIn(-FAN_MAX_OFFSET_RAD, FAN_MAX_OFFSET_RAD)
                 }
             }
         }
