@@ -5,9 +5,12 @@ import com.sketchfy.data.JvmImageAssetStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.db.SketchfyDatabase
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.HeadingBlock
 import com.sketchfy.domain.model.ImageBlock
+import com.sketchfy.domain.model.InkCanvasBlock
 import com.sketchfy.domain.model.NoteId
+import com.sketchfy.domain.model.PaperBackground
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
 import com.sketchfy.ui.editor.EditorAction
@@ -419,5 +422,52 @@ class DesktopWorkspaceControllerTest {
         assertEquals("image/png", selected.payload.mimeType)
         assertEquals(16, selected.payload.widthPx)
         assertEquals(12, selected.payload.heightPx)
+    }
+
+    @Test
+    fun `UpdateInkBlock persists logicalHeight and background changes across SQLite reload`() = withTempVault { vaultDir ->
+        var now = 80_000L
+        val (controller1, close1) = openController(vaultDir) { now += 10; now }
+        val (noteId, inkBlockId, canvasId) = try {
+            val activeNote = controller1.state.value.editorState!!.note
+            val lastBlockId = activeNote.blocks.last().id
+            val blockId = BlockId.new()
+            val cid = CanvasId.new()
+            controller1.dispatchEditorAction(
+                EditorAction.InsertBlockAfter(
+                    afterBlockId = lastBlockId,
+                    block = InkCanvasBlock(
+                        id = blockId,
+                        updatedAtEpochMs = now,
+                        canvasId = cid,
+                        logicalWidth = 1000f,
+                        logicalHeight = 700f,
+                        background = PaperBackground.GRID,
+                    ),
+                ),
+            )
+            controller1.dispatchEditorAction(
+                EditorAction.UpdateInkBlock(
+                    blockId = blockId,
+                    logicalHeight = 1400f,
+                    background = PaperBackground.RULED,
+                ),
+            )
+            Triple(activeNote.id, blockId, cid)
+        } finally {
+            close1()
+        }
+
+        val (controller2, close2) = openController(vaultDir) { now += 10; now }
+        try {
+            val reloadedNote = controller2.state.value.activeNotes.first { it.id == noteId }
+            val reloadedInk = reloadedNote.blocks.firstOrNull { it.id == inkBlockId } as? InkCanvasBlock
+            assertNotNull(reloadedInk)
+            assertEquals(canvasId, reloadedInk.canvasId)
+            assertEquals(1400f, reloadedInk.logicalHeight)
+            assertEquals(PaperBackground.RULED, reloadedInk.background)
+        } finally {
+            close2()
+        }
     }
 }

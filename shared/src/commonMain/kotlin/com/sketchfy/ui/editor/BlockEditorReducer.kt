@@ -13,6 +13,7 @@ import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.PaperBackground
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.ink.tools.MIN_CANVAS_HEIGHT
 
 data class BlockEditorState(
     val note: Note,
@@ -76,6 +77,12 @@ sealed interface EditorAction {
         val blockId: BlockId,
         val language: String,
         val code: String,
+    ) : EditorAction
+
+    data class UpdateInkBlock(
+        val blockId: BlockId,
+        val logicalHeight: Float,
+        val background: PaperBackground,
     ) : EditorAction
 
     data class InsertBlockAfter(
@@ -142,6 +149,8 @@ object BlockEditorReducer {
         is EditorAction.UpdateBlockText -> updateBlockText(state, action, allNotes, nowMs)
 
         is EditorAction.UpdateCodeBlock -> updateCodeBlock(state, action, nowMs)
+
+        is EditorAction.UpdateInkBlock -> updateInkBlock(state, action, nowMs)
 
         is EditorAction.InsertBlockAfter -> insertBlockAfter(state, action.afterBlockId, action.block, nowMs)
 
@@ -710,6 +719,32 @@ object BlockEditorReducer {
             note = state.note.replaceBlockAt(index, updated, nowMs),
             focusedBlockId = block.id,
             pendingCursorOffset = null,
+        )
+    }
+
+    private fun updateInkBlock(
+        state: BlockEditorState,
+        action: EditorAction.UpdateInkBlock,
+        nowMs: Long,
+    ): BlockEditorState {
+        val index = state.note.blocks.indexOfFirst { it.id == action.blockId }
+        if (index == -1) return state
+        val block = state.note.blocks[index] as? InkCanvasBlock ?: return state
+        val sanitizedHeight = if (action.logicalHeight.isFinite()) {
+            action.logicalHeight.coerceAtLeast(MIN_CANVAS_HEIGHT)
+        } else {
+            block.logicalHeight
+        }
+        if (block.logicalHeight == sanitizedHeight && block.background == action.background) {
+            return state
+        }
+        val updated = block.copy(
+            logicalHeight = sanitizedHeight,
+            background = action.background,
+            updatedAtEpochMs = nowMs,
+        )
+        return state.copy(
+            note = state.note.replaceBlockAt(index, updated, nowMs),
         )
     }
 

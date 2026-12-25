@@ -1,0 +1,529 @@
+package com.sketchfy.ink.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed as isPointerCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed as isPointerMetaPressed
+import androidx.compose.ui.input.pointer.isShiftPressed as isPointerShiftPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.sketchfy.data.InkCanvasStore
+import com.sketchfy.domain.model.CanvasId
+import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.PaperBackground
+import com.sketchfy.ink.InkEngine
+import com.sketchfy.ink.input.StylusInputSource
+import com.sketchfy.ink.render.InkBandCache
+import com.sketchfy.ink.render.drawInkCanvas
+import com.sketchfy.ui.theme.CatppuccinMocha
+import kotlin.math.roundToInt
+
+const val MIN_FOCUS_ZOOM: Float = 0.5f
+const val MAX_FOCUS_ZOOM: Float = 4.0f
+private const val DEFAULT_LOGICAL_WIDTH: Float = 1000f
+private const val DEFAULT_LOGICAL_HEIGHT: Float = 700f
+private const val FOCUS_ZOOM_STEP_FACTOR: Float = 1.25f
+private const val FOCUS_ZOOM_WHEEL_FACTOR: Float = 1.12f
+private const val FOCUS_WHEEL_PAN_STEP_PX: Float = 48f
+
+data class FocusCameraState(
+    val scale: Float = 1f,
+    val panX: Float = 0f,
+    val panY: Float = 0f,
+)
+
+fun zoomAroundFocalPoint(
+    camera: FocusCameraState,
+    zoomMultiplier: Float,
+    focalXInCanvasPx: Float,
+    focalYInCanvasPx: Float,
+    minScale: Float = MIN_FOCUS_ZOOM,
+    maxScale: Float = MAX_FOCUS_ZOOM,
+): FocusCameraState {
+    if (!zoomMultiplier.isFinite() || zoomMultiplier <= 0f) return camera
+    val newScale = (camera.scale * zoomMultiplier).coerceIn(minScale, maxScale)
+    if (newScale == camera.scale) return camera
+    val ratio = newScale / camera.scale
+    val newPanX = focalXInCanvasPx - (focalXInCanvasPx - camera.panX) * ratio
+    val newPanY = focalYInCanvasPx - (focalYInCanvasPx - camera.panY) * ratio
+    return FocusCameraState(
+        scale = newScale,
+        panX = newPanX,
+        panY = newPanY,
+    )
+}
+
+fun fitFocusCamera(
+    viewportWidthPx: Float,
+    logicalWidth: Float,
+    horizontalPaddingPx: Float = 48f,
+    topPaddingPx: Float = 24f,
+): FocusCameraState {
+    if (viewportWidthPx <= 0f || logicalWidth <= 0f) return FocusCameraState()
+    val availableWidth = (viewportWidthPx - horizontalPaddingPx * 2f).coerceAtLeast(100f)
+    val initialScale = (availableWidth / logicalWidth).coerceIn(MIN_FOCUS_ZOOM, 1.5f)
+    val centeredPanX = (viewportWidthPx - logicalWidth * initialScale) * 0.5f
+    return FocusCameraState(
+        scale = initialScale,
+        panX = centeredPanX,
+        panY = topPaddingPx,
+    )
+}
+
+@Composable
+fun InkFocusOverlay(
+    canvasId: CanvasId,
+    store: InkCanvasStore,
+    stylusSource: StylusInputSource?,
+    policy: InkInteractionPolicy,
+    onClose: () -> Unit,
+    onCanvasMetadataChanged: (logicalHeight: Float, background: PaperBackground) -> Unit = { _, _ -> },
+    surfaceRegistry: InkSurfaceRegistry? = null,
+    clockMs: (() -> Long)? = null,
+) {
+    val latestOnClose by rememberUpdatedState(onClose)
+    val latestOnMetadataChanged by rememberUpdatedState(onCanvasMetadataChanged)
+
+    val cameraState = remember(canvasId) { mutableStateOf(FocusCameraState()) }
+    var initializedCamera by remember(canvasId) { mutableStateOf(false) }
+    var canvasBounds by remember(canvasId) { mutableStateOf<Rect?>(null) }
+    var canvasOrigin by remember(canvasId) { mutableStateOf(Offset.Zero) }
+    var viewportSizePx by remember(canvasId) { mutableStateOf(Size.Zero) }
+
+    val engine = remember(canvasId, store) {
+        val loaded = store.load(canvasId) ?: InkCanvasData(
+            canvasId = canvasId,
+            logicalWidth = DEFAULT_LOGICAL_WIDTH,
+            logicalHeight = DEFAULT_LOGICAL_HEIGHT,
+            background = PaperBackground.GRID,
+            strokes = emptyList(),
+            updatedAtEpochMs = 0L,
+        )
+        InkEngine(
+            initial = loaded,
+            onCommit = { updated ->
+                store.save(updated)
+                latestOnMetadataChanged(updated.logicalHeight, updated.background)
+            },
+            onPanDelta = { dx, dy ->
+                val cur = cameraState.value
+                cameraState.value = cur.copy(panX = cur.panX + dx, panY = cur.panY + dy)
+            },
+            clockMs = clockMs,
+        )
+    }
+
+    val engineState by engine.state.collectAsState()
+    val bandCache = remember(canvasId, store) { InkBandCache() }
+    val gestureLatch = remember(canvasId) {
+        SurfaceGestureLatch(canvasId = canvasId, layer = SurfaceLayer.FOCUS)
+    }
+    val focusRequester = remember(canvasId) { FocusRequester() }
+
+    val currentViewport: SurfaceViewport? = canvasBounds?.let { bounds ->
+        val cam = cameraState.value
+        SurfaceViewport(
+            leftPx = bounds.left,
+            topPx = bounds.top,
+            rightPx = bounds.right,
+            bottomPx = bounds.bottom,
+            scale = cam.scale,
+            panX = cam.panX,
+            panY = cam.panY,
+            originXPx = canvasOrigin.x,
+            originYPx = canvasOrigin.y,
+        )
+    }
+    val latestViewport = rememberUpdatedState(currentViewport)
+
+    DisposableEffect(surfaceRegistry, canvasId) {
+        surfaceRegistry?.setFocusedCanvas(canvasId)
+        onDispose {
+            surfaceRegistry?.unregisterSurface(canvasId, SurfaceLayer.FOCUS)
+            if (surfaceRegistry?.focusedCanvasId == canvasId) {
+                surfaceRegistry.setFocusedCanvas(null)
+            }
+            bandCache.clear()
+        }
+    }
+
+    SideEffect {
+        if (surfaceRegistry != null && currentViewport != null) {
+            if (policy.acceptsStylusDrawing) {
+                surfaceRegistry.registerSurface(
+                    canvasId = canvasId,
+                    viewport = currentViewport,
+                    layer = SurfaceLayer.FOCUS,
+                )
+            } else {
+                surfaceRegistry.unregisterSurface(canvasId, SurfaceLayer.FOCUS)
+            }
+        }
+    }
+
+    LaunchedEffect(canvasId) {
+        focusRequester.requestFocus()
+    }
+
+    LaunchedEffect(stylusSource, engine, policy.acceptsStylusDrawing) {
+        gestureLatch.reset()
+        if (stylusSource == null || !policy.acceptsStylusDrawing) return@LaunchedEffect
+        stylusSource.samples.collect { batch ->
+            val viewport = latestViewport.value ?: return@collect
+            val filtered = gestureLatch.filterForSurface(
+                samples = batch,
+                registry = surfaceRegistry,
+                fallbackViewport = viewport,
+            )
+            if (filtered.isNotEmpty()) {
+                engine.onStylusSamples(filtered) { xPx, yPx ->
+                    val cam = cameraState.value
+                    val origin = canvasOrigin
+                    val safeScale = if (cam.scale.isFinite() && cam.scale > 0f) cam.scale else 1f
+                    ((xPx - origin.x - cam.panX) / safeScale) to
+                        ((yPx - origin.y - cam.panY) / safeScale)
+                }
+            }
+        }
+    }
+
+    val zoomByButton: (Float) -> Unit = { multiplier ->
+        val centerX = viewportSizePx.width * 0.5f
+        val centerY = viewportSizePx.height * 0.5f
+        cameraState.value = zoomAroundFocalPoint(
+            camera = cameraState.value,
+            zoomMultiplier = multiplier,
+            focalXInCanvasPx = centerX,
+            focalYInCanvasPx = centerY,
+        )
+    }
+
+    val resetCamera: () -> Unit = {
+        cameraState.value = fitFocusCamera(
+            viewportWidthPx = viewportSizePx.width,
+            logicalWidth = engineState.canvas.logicalWidth,
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CatppuccinMocha.Crust)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val primaryMod = event.isCtrlPressed || event.isMetaPressed
+                when {
+                    event.key == Key.Escape -> {
+                        latestOnClose()
+                        true
+                    }
+                    !policy.readOnly &&
+                        (event.key == Key.Delete || event.key == Key.Backspace) &&
+                        engineState.selectedStrokeIds.isNotEmpty() -> {
+                        engine.deleteSelectedStrokes()
+                        true
+                    }
+                    !policy.readOnly && primaryMod && (
+                        (event.key == Key.Z && event.isShiftPressed) ||
+                            event.key == Key.Y
+                        ) -> {
+                        engine.redo()
+                        true
+                    }
+                    !policy.readOnly && primaryMod && event.key == Key.Z -> {
+                        engine.undo()
+                        true
+                    }
+                    else -> false
+                }
+            },
+    ) {
+        if (policy.showDrawingToolbar) {
+            InkDrawingToolbar(
+                state = engineState,
+                onSelectTool = engine::setTool,
+                onSelectPenColor = engine::setPenColor,
+                onSelectHighlighterColor = engine::setHighlighterColor,
+                onSelectPenWidth = engine::setPenWidth,
+                onChangeSmoothing = engine::setSmoothing,
+                onSelectBackground = engine::setBackground,
+                onSelectBarrelAction = engine::setBarrelAction,
+                onUndo = engine::undo,
+                onRedo = engine::redo,
+                onDeleteSelection = engine::deleteSelectedStrokes,
+                onAddSpace = { engine.addVerticalSpace() },
+                trailingContent = {
+                    FocusZoomAndCloseControls(
+                        scale = cameraState.value.scale,
+                        onZoomOut = { zoomByButton(1f / FOCUS_ZOOM_STEP_FACTOR) },
+                        onResetZoom = resetCamera,
+                        onZoomIn = { zoomByButton(FOCUS_ZOOM_STEP_FACTOR) },
+                        onClose = latestOnClose,
+                    )
+                },
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CatppuccinMocha.Crust)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Ink Viewer",
+                    color = CatppuccinMocha.Text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                FocusZoomAndCloseControls(
+                    scale = cameraState.value.scale,
+                    onZoomOut = { zoomByButton(1f / FOCUS_ZOOM_STEP_FACTOR) },
+                    onResetZoom = resetCamera,
+                    onZoomIn = { zoomByButton(FOCUS_ZOOM_STEP_FACTOR) },
+                    onClose = latestOnClose,
+                )
+            }
+        }
+
+        HorizontalDivider(color = CatppuccinMocha.Surface0, thickness = 1.dp)
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds(),
+        ) {
+            val pinchModifier = if (policy.allowFocusPinchZoom) {
+                Modifier.pointerInput(canvasId, policy.allowFocusPinchZoom) {
+                    detectTransformGestures { centroid, pan, zoom, _ ->
+                        val zoomed = zoomAroundFocalPoint(
+                            camera = cameraState.value,
+                            zoomMultiplier = zoom,
+                            focalXInCanvasPx = centroid.x,
+                            focalYInCanvasPx = centroid.y,
+                        )
+                        cameraState.value = zoomed.copy(
+                            panX = zoomed.panX + pan.x,
+                            panY = zoomed.panY + pan.y,
+                        )
+                    }
+                }
+            } else {
+                Modifier
+            }
+
+            val wheelModifier = Modifier.pointerInput(canvasId, "focusWheel") {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Scroll) {
+                            val change = event.changes.firstOrNull() ?: continue
+                            val scrollDelta = change.scrollDelta
+                            change.consume()
+                            val cur = cameraState.value
+                            if (event.keyboardModifiers.isPointerCtrlPressed ||
+                                event.keyboardModifiers.isPointerMetaPressed
+                            ) {
+                                val factor = when {
+                                    scrollDelta.y < 0f -> FOCUS_ZOOM_WHEEL_FACTOR
+                                    scrollDelta.y > 0f -> 1f / FOCUS_ZOOM_WHEEL_FACTOR
+                                    else -> 1f
+                                }
+                                cameraState.value = zoomAroundFocalPoint(
+                                    camera = cur,
+                                    zoomMultiplier = factor,
+                                    focalXInCanvasPx = change.position.x,
+                                    focalYInCanvasPx = change.position.y,
+                                )
+                            } else if (event.keyboardModifiers.isPointerShiftPressed) {
+                                val dx = -(scrollDelta.y + scrollDelta.x) * FOCUS_WHEEL_PAN_STEP_PX
+                                cameraState.value = cur.copy(panX = cur.panX + dx)
+                            } else {
+                                cameraState.value = cur.copy(
+                                    panX = cur.panX - scrollDelta.x * FOCUS_WHEEL_PAN_STEP_PX,
+                                    panY = cur.panY - scrollDelta.y * FOCUS_WHEEL_PAN_STEP_PX,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val middleMousePanModifier = Modifier.pointerInput(canvasId, "focusMiddlePan") {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEvent.buttons.isTertiaryPressed) return@awaitEachGesture
+                    down.consume()
+                    val pointerId = down.id
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        val delta = change.position - change.previousPosition
+                        if (delta != Offset.Zero) {
+                            change.consume()
+                            val cur = cameraState.value
+                            cameraState.value = cur.copy(
+                                panX = cur.panX + delta.x,
+                                panY = cur.panY + delta.y,
+                            )
+                        }
+                    }
+                }
+            }
+
+            val mouseDrawModifier = Modifier.mouseDrawingInput(
+                enabled = policy.acceptsStylusDrawing,
+                engine = engine,
+                toCanvasCoordsLocal = { localX, localY ->
+                    val cam = cameraState.value
+                    val safeScale = if (cam.scale > 0f) cam.scale else 1f
+                    ((localX - cam.panX) / safeScale) to ((localY - cam.panY) / safeScale)
+                },
+            )
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        val bounds = coords.boundsInWindow()
+                        val origin = coords.positionInWindow()
+                        canvasBounds = bounds
+                        canvasOrigin = origin
+                        val newSize = Size(
+                            coords.size.width.toFloat(),
+                            coords.size.height.toFloat(),
+                        )
+                        viewportSizePx = newSize
+                        if (!initializedCamera && newSize.width > 0f) {
+                            initializedCamera = true
+                            cameraState.value = fitFocusCamera(
+                                viewportWidthPx = newSize.width,
+                                logicalWidth = engineState.canvas.logicalWidth,
+                            )
+                        }
+                    }
+                    .then(pinchModifier)
+                    .then(wheelModifier)
+                    .then(middleMousePanModifier)
+                    .then(mouseDrawModifier),
+            ) {
+                val cam = cameraState.value
+                val logicalWidth = engineState.canvas.logicalWidth
+                val logicalHeight = engineState.canvas.logicalHeight
+                val visibleTop = (-cam.panY / cam.scale).coerceIn(0f, logicalHeight)
+                val visibleBottom = ((size.height - cam.panY) / cam.scale).coerceIn(visibleTop, logicalHeight)
+
+                translate(left = cam.panX, top = cam.panY) {
+                    drawInkCanvas(
+                        canvas = engineState.canvas,
+                        activeStroke = engineState.activeStroke,
+                        lassoPolygon = engineState.lassoPolygon,
+                        verticalDividerY = engineState.verticalDividerY,
+                        scale = cam.scale,
+                        bandCache = bandCache,
+                        selectedStrokeIds = engineState.selectedStrokeIds,
+                        visibleTopLogical = visibleTop,
+                        visibleBottomLogical = visibleBottom,
+                    )
+                    drawRect(
+                        color = CatppuccinMocha.Surface1,
+                        topLeft = Offset.Zero,
+                        size = Size(logicalWidth * cam.scale, logicalHeight * cam.scale),
+                        style = ComposeStroke(width = 1.5f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FocusZoomAndCloseControls(
+    scale: Float,
+    onZoomOut: () -> Unit,
+    onResetZoom: () -> Unit,
+    onZoomIn: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ToolbarPillButton(label = "-", onClick = onZoomOut)
+        ToolbarPillButton(
+            label = "${(scale * 100f).roundToInt()}%",
+            onClick = onResetZoom,
+        )
+        ToolbarPillButton(label = "+", onClick = onZoomIn)
+        ToolbarPillButton(
+            label = "Close (Esc)",
+            accent = CatppuccinMocha.Mauve,
+            onClick = onClose,
+        )
+    }
+}

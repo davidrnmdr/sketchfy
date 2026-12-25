@@ -22,7 +22,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,7 +36,6 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,11 +43,21 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.sketchfy.data.DesktopDriverFactory
+import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.data.JvmImageAssetStore
+import com.sketchfy.data.JvmInkCanvasStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.db.SketchfyDatabase
+import com.sketchfy.desktop.stylus.Win32PointerBridge
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.InkCanvasBlock
+import com.sketchfy.ink.input.StylusInputSource
+import com.sketchfy.ink.ui.InkFocusOverlay
+import com.sketchfy.ink.ui.InkInteractionPolicy
+import com.sketchfy.ink.ui.InkSurfaceRegistry
+import com.sketchfy.ink.ui.InlineInkCanvasBlock
+import com.sketchfy.ui.editor.EditorAction
 import com.sketchfy.ui.editor.ImageImportService
 import com.sketchfy.ui.editor.NoteEditorScreen
 import com.sketchfy.ui.help.ShortcutsHelpPanel
@@ -88,6 +99,16 @@ fun main() = application {
         }
     }
 
+    val inkCanvasStore = remember { JvmInkCanvasStore(vaultDir) }
+    val surfaceRegistry = remember { InkSurfaceRegistry() }
+    val pointerBridge = remember {
+        Win32PointerBridge(
+            consumePredicate = { clientXPx, clientYPx ->
+                surfaceRegistry.shouldConsumePointer(clientXPx, clientYPx)
+            },
+        )
+    }
+
     val controller = remember {
         val db = SketchfyDatabase(driver)
         val repository = NoteRepository(db = db, clock = System::currentTimeMillis)
@@ -103,20 +124,38 @@ fun main() = application {
 
     Window(
         onCloseRequest = {
+            pointerBridge.detach()
             closeDriverOnce()
             exitApplication()
         },
         title = "Sketchfy",
         state = rememberWindowState(width = 1280.dp, height = 820.dp),
-        onPreviewKeyEvent = { event -> handleGlobalKeyEvent(event, controller) },
+        onPreviewKeyEvent = { event -> handleGlobalKeyEvent(event, controller, surfaceRegistry) },
     ) {
-        DisposableEffect(Unit) {
-            onDispose { closeDriverOnce() }
+        LaunchedEffect(window) {
+            while (!window.isDisplayable) {
+                delay(16L)
+            }
+            try {
+                pointerBridge.attach(window)
+            } catch (t: Throwable) {
+                controller.showToast("Stylus bridge unavailable: ${t.message ?: t::class.simpleName}")
+            }
+        }
+
+        DisposableEffect(window) {
+            onDispose {
+                pointerBridge.detach()
+                closeDriverOnce()
+            }
         }
 
         SketchfyTheme {
             SketchfyDesktopShell(
                 controller = controller,
+                inkCanvasStore = inkCanvasStore,
+                stylusSource = pointerBridge,
+                surfaceRegistry = surfaceRegistry,
                 parentFrame = window,
             )
         }
@@ -126,6 +165,7 @@ fun main() = application {
 private fun handleGlobalKeyEvent(
     event: KeyEvent,
     controller: DesktopWorkspaceController,
+    surfaceRegistry: InkSurfaceRegistry,
 ): Boolean {
     if (event.type != KeyEventType.KeyDown) return false
     val primaryModifier = event.isCtrlPressed || event.isMetaPressed
@@ -138,7 +178,11 @@ private fun handleGlobalKeyEvent(
 
     if (event.key == Key.V && !event.isShiftPressed) {
         val current = controller.state.value
-        if (current.activeView == WorkspaceView.EDITOR && !current.isQuickSearchOpen && !current.isHelpOpen) {
+        if (current.activeView == WorkspaceView.EDITOR &&
+            !current.isQuickSearchOpen &&
+            !current.isHelpOpen &&
+            surfaceRegistry.focusedCanvasId == null
+        ) {
             val clipboardImage = DesktopClipboard.readImageFromSystemClipboard()
             if (clipboardImage != null) {
                 controller.importImagePayload(clipboardImage)
@@ -153,11 +197,33 @@ private fun handleGlobalKeyEvent(
 @Composable
 private fun SketchfyDesktopShell(
     controller: DesktopWorkspaceController,
+    inkCanvasStore: InkCanvasStore,
+    stylusSource: StylusInputSource,
+    surfaceRegistry: InkSurfaceRegistry,
     parentFrame: Frame?,
 ) {
     val state by controller.state.collectAsState()
     val visibleTreeNodes = remember(state.activeNotes, state.expandedNoteIds) {
         buildVisibleTree(state.activeNotes, state.expandedNoteIds)
+    }
+    val desktopInkPolicy = remember { InkInteractionPolicy(readOnly = false) }
+    var focusedCanvas by remember { mutableStateOf<Pair<BlockId, CanvasId>?>(null) }
+    var canvasRevisions by remember { mutableStateOf<Map<CanvasId, Int>>(emptyMap()) }
+
+    val activeNoteId = state.editorState?.note?.id
+    LaunchedEffect(activeNoteId, state.activeView) {
+        focusedCanvas = null
+    }
+
+    val isBlockedByModal = state.isQuickSearchOpen ||
+        state.isHelpOpen ||
+        state.activeView == WorkspaceView.TRASH
+    LaunchedEffect(isBlockedByModal) {
+        surfaceRegistry.setBlockedByModal(isBlockedByModal)
+    }
+
+    LaunchedEffect(focusedCanvas) {
+        surfaceRegistry.setFocusedCanvas(focusedCanvas?.second)
     }
 
     LaunchedEffect(state.toastMessage) {
@@ -218,7 +284,42 @@ private fun SketchfyDesktopShell(
                                     controller.selectNote(noteId, sectionId)
                                 },
                                 onPasteImage = { pasteClipboardImage(controller) },
-                                inkCanvasSlot = { block -> InkCanvasPlaceholderCard(block) },
+                                inkCanvasSlot = { block ->
+                                    InlineInkCanvasBlock(
+                                        block = block,
+                                        store = inkCanvasStore,
+                                        stylusSource = stylusSource,
+                                        policy = desktopInkPolicy,
+                                        onExpandFocus = { cid -> focusedCanvas = block.id to cid },
+                                        onHeightChanged = { newHeight ->
+                                            val latestBlock = controller.state.value.editorState?.note?.blocks
+                                                ?.firstOrNull { it.id == block.id } as? InkCanvasBlock
+                                                ?: block
+                                            controller.dispatchEditorAction(
+                                                EditorAction.UpdateInkBlock(
+                                                    blockId = block.id,
+                                                    logicalHeight = newHeight,
+                                                    background = latestBlock.background,
+                                                ),
+                                            )
+                                        },
+                                        onBackgroundChanged = { newBackground ->
+                                            val latestBlock = controller.state.value.editorState?.note?.blocks
+                                                ?.firstOrNull { it.id == block.id } as? InkCanvasBlock
+                                                ?: block
+                                            controller.dispatchEditorAction(
+                                                EditorAction.UpdateInkBlock(
+                                                    blockId = block.id,
+                                                    logicalHeight = latestBlock.logicalHeight,
+                                                    background = newBackground,
+                                                ),
+                                            )
+                                        },
+                                        surfaceRegistry = surfaceRegistry,
+                                        refreshKey = canvasRevisions[block.canvasId] ?: 0,
+                                        clockMs = System::currentTimeMillis,
+                                    )
+                                },
                                 allNotes = state.activeNotes,
                                 imageAssetStore = controller.imageAssetStore,
                                 onRequestImagePicker = { afterBlockId ->
@@ -233,6 +334,30 @@ private fun SketchfyDesktopShell(
                     }
                 }
             }
+        }
+
+        focusedCanvas?.let { (blockId, canvasId) ->
+            InkFocusOverlay(
+                canvasId = canvasId,
+                store = inkCanvasStore,
+                stylusSource = stylusSource,
+                policy = desktopInkPolicy,
+                onClose = {
+                    focusedCanvas = null
+                    canvasRevisions = canvasRevisions + (canvasId to ((canvasRevisions[canvasId] ?: 0) + 1))
+                },
+                onCanvasMetadataChanged = { logicalHeight, background ->
+                    controller.dispatchEditorAction(
+                        EditorAction.UpdateInkBlock(
+                            blockId = blockId,
+                            logicalHeight = logicalHeight,
+                            background = background,
+                        ),
+                    )
+                },
+                surfaceRegistry = surfaceRegistry,
+                clockMs = System::currentTimeMillis,
+            )
         }
 
         QuickSearchModal(
@@ -278,54 +403,6 @@ private fun pickAndImportImage(
         ImagePickResult.Cancelled -> Unit
         is ImagePickResult.Invalid -> controller.showToast(result.reason)
         is ImagePickResult.Selected -> controller.importImagePayload(result.payload, afterBlockId = afterBlockId)
-    }
-}
-
-@Composable
-private fun InkCanvasPlaceholderCard(block: InkCanvasBlock) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = CatppuccinMocha.Mantle,
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Ink Canvas",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = CatppuccinMocha.Text,
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(CatppuccinMocha.Mauve.copy(alpha = 0.16f))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = "${block.logicalWidth.toInt()} × ${block.logicalHeight.toInt()} · ${block.background.name}",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = CatppuccinMocha.Mauve,
-                    )
-                }
-            }
-            Text(
-                text = "Full Ink Canvas engine arrives in Plan 3",
-                style = MaterialTheme.typography.bodySmall,
-                color = CatppuccinMocha.Subtext0,
-            )
-        }
     }
 }
 
