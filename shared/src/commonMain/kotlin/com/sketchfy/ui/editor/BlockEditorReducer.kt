@@ -21,6 +21,7 @@ data class BlockEditorState(
     val popup: EditorPopup? = null,
     val bannerMessage: String? = null,
     val pendingImagePickerForBlockId: BlockId? = null,
+    val pendingCursorOffset: Pair<BlockId, Int>? = null,
 )
 
 sealed interface EditorPopup {
@@ -165,6 +166,7 @@ object BlockEditorReducer {
         is EditorAction.FocusBlock -> state.copy(
             focusedBlockId = action.blockId,
             popup = state.popup?.takeIf { it.blockId == action.blockId },
+            pendingCursorOffset = null,
         )
 
         is EditorAction.SplitBlock -> splitBlock(state, action.blockId, action.splitOffset, nowMs, newBlockId)
@@ -175,9 +177,9 @@ object BlockEditorReducer {
 
         EditorAction.PopupConfirm -> confirmPopup(state, allNotes, nowMs, newBlockId, newCanvasId)
 
-        EditorAction.PopupDismiss -> state.copy(popup = null)
+        EditorAction.PopupDismiss -> state.copy(popup = null, pendingCursorOffset = null)
 
-        is EditorAction.SelectLinkPickerNote -> selectLinkPickerNote(state, action.noteId)
+        is EditorAction.SelectLinkPickerNote -> selectLinkPickerNote(state, action.noteId, allNotes, nowMs)
 
         is EditorAction.NavigateToTarget -> navigateToTarget(state, action, allNotes)
 
@@ -229,6 +231,7 @@ object BlockEditorReducer {
                     note = state.note.replaceBlockAt(index, shortcutBlock, nowMs),
                     focusedBlockId = shortcutBlock.id,
                     popup = null,
+                    pendingCursorOffset = null,
                 )
             }
         }
@@ -248,12 +251,14 @@ object BlockEditorReducer {
                 cursorOffset = action.cursorOffset,
                 allowSlash = block is TextBlock,
                 allNotes = allNotes,
+                previousPopup = state.popup,
             )
         }
         return state.copy(
             note = state.note.replaceBlockAt(index, updatedBlock, nowMs),
             focusedBlockId = action.blockId,
             popup = popup,
+            pendingCursorOffset = null,
         )
     }
 
@@ -307,6 +312,7 @@ object BlockEditorReducer {
         cursorOffset: Int,
         allowSlash: Boolean,
         allNotes: List<Note>,
+        previousPopup: EditorPopup? = null,
     ): EditorPopup? {
         val cursor = cursorOffset.coerceIn(0, text.length)
 
@@ -315,7 +321,7 @@ object BlockEditorReducer {
             if (openIdx >= 0) {
                 val between = text.substring(openIdx + 2, cursor)
                 if (!between.contains("]]") && !between.contains('\n')) {
-                    return buildLinkPicker(blockId, openIdx, cursor, between, allNotes)
+                    return buildLinkPicker(blockId, openIdx, cursor, between, allNotes, previousPopup)
                 }
             }
         }
@@ -346,12 +352,18 @@ object BlockEditorReducer {
         cursor: Int,
         between: String,
         allNotes: List<Note>,
+        previousPopup: EditorPopup? = null,
     ): EditorPopup.LinkPicker {
         val hashIdx = between.indexOf('#')
         if (hashIdx != -1) {
             val notePart = between.substring(0, hashIdx).trim()
             val sectionPart = between.substring(hashIdx + 1)
-            val matchedNote = findBestMatchingNote(notePart, allNotes)
+            val previouslySelected = (previousPopup as? EditorPopup.LinkPicker)?.selectedNoteId?.let { prevId ->
+                allNotes.firstOrNull {
+                    it.id == prevId && it.deletedAtEpochMs == null && it.title.equals(notePart, ignoreCase = true)
+                }
+            }
+            val matchedNote = previouslySelected ?: findBestMatchingNote(notePart, allNotes)
             if (matchedNote != null) {
                 return EditorPopup.LinkPicker(
                     blockId = blockId,
@@ -444,6 +456,7 @@ object BlockEditorReducer {
                     note = state.note.replaceBlockAt(index, updated, nowMs),
                     focusedBlockId = block.id,
                     popup = null,
+                    pendingCursorOffset = block.id to (start + MATH_TEMPLATE.length / 2),
                 )
             }
 
@@ -454,6 +467,7 @@ object BlockEditorReducer {
                     focusedBlockId = block.id,
                     popup = null,
                     pendingImagePickerForBlockId = block.id,
+                    pendingCursorOffset = block.id to start,
                 )
             }
 
@@ -501,6 +515,7 @@ object BlockEditorReducer {
                         note = state.note.replaceBlockAt(index, inkBlock, nowMs),
                         focusedBlockId = inkBlock.id,
                         popup = null,
+                        pendingCursorOffset = null,
                     )
                 } else {
                     val kept = block.withText(remaining, nowMs)
@@ -520,6 +535,7 @@ object BlockEditorReducer {
                         note = state.note.copy(blocks = blocks, updatedAtEpochMs = nowMs),
                         focusedBlockId = inkBlock.id,
                         popup = null,
+                        pendingCursorOffset = null,
                     )
                 }
             }
@@ -541,6 +557,7 @@ object BlockEditorReducer {
             note = state.note.replaceBlockAt(index, replacement, nowMs),
             focusedBlockId = replacement.id,
             popup = null,
+            pendingCursorOffset = null,
         )
     } else {
         val kept = block.withText(before.trimEnd(), nowMs)
@@ -553,6 +570,7 @@ object BlockEditorReducer {
             note = state.note.copy(blocks = blocks, updatedAtEpochMs = nowMs),
             focusedBlockId = inserted.id,
             popup = null,
+            pendingCursorOffset = null,
         )
     }
 
@@ -575,10 +593,10 @@ object BlockEditorReducer {
         }
 
         val index = state.note.blocks.indexOfFirst { it.id == popup.blockId }
-        if (index == -1) return state.copy(popup = null)
+        if (index == -1) return state.copy(popup = null, pendingCursorOffset = null)
 
         val block = state.note.blocks[index]
-        val currentText = block.textOrNull() ?: return state.copy(popup = null)
+        val currentText = block.textOrNull() ?: return state.copy(popup = null, pendingCursorOffset = null)
         val start = popup.triggerOffset.coerceIn(0, currentText.length)
         val end = popup.endOffset.coerceIn(start, currentText.length)
         val replaced = currentText.substring(0, start) + token + currentText.substring(end)
@@ -587,17 +605,41 @@ object BlockEditorReducer {
             note = state.note.replaceBlockAt(index, block.withText(replaced, nowMs), nowMs),
             focusedBlockId = block.id,
             popup = null,
+            pendingCursorOffset = block.id to (start + token.length),
         )
     }
 
-    private fun selectLinkPickerNote(state: BlockEditorState, noteId: NoteId): BlockEditorState {
+    private fun selectLinkPickerNote(
+        state: BlockEditorState,
+        noteId: NoteId,
+        allNotes: List<Note>,
+        nowMs: Long,
+    ): BlockEditorState {
         val popup = state.popup as? EditorPopup.LinkPicker ?: return state
+        val targetNote = allNotes.firstOrNull { it.id == noteId && it.deletedAtEpochMs == null }
+            ?: return state
+        val index = state.note.blocks.indexOfFirst { it.id == popup.blockId }
+        if (index == -1) return state.copy(popup = null, pendingCursorOffset = null)
+
+        val block = state.note.blocks[index]
+        val currentText = block.textOrNull() ?: return state.copy(popup = null, pendingCursorOffset = null)
+        val start = popup.triggerOffset.coerceIn(0, currentText.length)
+        val end = popup.endOffset.coerceIn(start, currentText.length)
+        val prefix = "[[${targetNote.title}#"
+        val replaced = currentText.substring(0, start) + prefix + currentText.substring(end)
+        val newEndOffset = start + prefix.length
+
         return state.copy(
+            note = state.note.replaceBlockAt(index, block.withText(replaced, nowMs), nowMs),
+            focusedBlockId = block.id,
             popup = popup.copy(
+                triggerOffset = start,
+                endOffset = newEndOffset,
                 selectedNoteId = noteId,
                 query = "",
                 selectedIndex = 0,
             ),
+            pendingCursorOffset = block.id to newEndOffset,
         )
     }
 
@@ -611,6 +653,7 @@ object BlockEditorReducer {
         } ?: return state.copy(
             popup = null,
             bannerMessage = MISSING_NOTE_BANNER,
+            pendingCursorOffset = null,
         )
 
         val targetSectionId = action.targetSectionId
@@ -622,6 +665,7 @@ object BlockEditorReducer {
                 popup = null,
                 bannerMessage = null,
                 pendingImagePickerForBlockId = null,
+                pendingCursorOffset = null,
             )
         }
 
@@ -629,11 +673,12 @@ object BlockEditorReducer {
         return if (hasSection) {
             state.copy(
                 note = targetNote,
-                focusedBlockId = targetSectionId,
+                focusedBlockId = null,
                 highlightSectionId = targetSectionId,
                 popup = null,
                 bannerMessage = null,
                 pendingImagePickerForBlockId = null,
+                pendingCursorOffset = null,
             )
         } else {
             state.copy(
@@ -643,6 +688,7 @@ object BlockEditorReducer {
                 popup = null,
                 bannerMessage = MISSING_SECTION_BANNER,
                 pendingImagePickerForBlockId = null,
+                pendingCursorOffset = null,
             )
         }
     }
@@ -663,6 +709,7 @@ object BlockEditorReducer {
         return state.copy(
             note = state.note.replaceBlockAt(index, updated, nowMs),
             focusedBlockId = block.id,
+            pendingCursorOffset = null,
         )
     }
 
@@ -672,17 +719,19 @@ object BlockEditorReducer {
         block: Block,
         nowMs: Long,
     ): BlockEditorState {
+        val stamped = block.withUpdatedAt(nowMs)
         val blocks = state.note.blocks.toMutableList()
         val afterIndex = afterBlockId?.let { id -> blocks.indexOfFirst { it.id == id } } ?: -1
         if (afterIndex == -1) {
-            blocks.add(block)
+            blocks.add(stamped)
         } else {
-            blocks.add(afterIndex + 1, block)
+            blocks.add(afterIndex + 1, stamped)
         }
         return state.copy(
             note = state.note.copy(blocks = blocks, updatedAtEpochMs = nowMs),
-            focusedBlockId = block.id,
+            focusedBlockId = stamped.id,
             popup = null,
+            pendingCursorOffset = null,
         )
     }
 
@@ -701,6 +750,7 @@ object BlockEditorReducer {
             highlightSectionId = state.highlightSectionId.takeUnless { it == blockId },
             popup = state.popup?.takeUnless { it.blockId == blockId },
             pendingImagePickerForBlockId = state.pendingImagePickerForBlockId.takeUnless { it == blockId },
+            pendingCursorOffset = null,
         )
     }
 
@@ -752,6 +802,7 @@ object BlockEditorReducer {
             note = state.note.copy(blocks = blocks, updatedAtEpochMs = nowMs),
             focusedBlockId = inserted.id,
             popup = null,
+            pendingCursorOffset = inserted.id to 0,
         )
     }
 
@@ -770,5 +821,13 @@ object BlockEditorReducer {
         is TextBlock -> copy(text = newText, updatedAtEpochMs = nowMs)
         is HeadingBlock -> copy(text = newText, updatedAtEpochMs = nowMs)
         else -> this
+    }
+
+    private fun Block.withUpdatedAt(nowMs: Long): Block = when (this) {
+        is HeadingBlock -> copy(updatedAtEpochMs = nowMs)
+        is TextBlock -> copy(updatedAtEpochMs = nowMs)
+        is CodeBlock -> copy(updatedAtEpochMs = nowMs)
+        is ImageBlock -> copy(updatedAtEpochMs = nowMs)
+        is InkCanvasBlock -> copy(updatedAtEpochMs = nowMs)
     }
 }

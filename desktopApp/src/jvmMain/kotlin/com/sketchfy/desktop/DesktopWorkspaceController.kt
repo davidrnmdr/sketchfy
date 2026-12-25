@@ -62,6 +62,8 @@ class DesktopWorkspaceController(
         var activeNoteIdForBacklinks: NoteId? = null
 
         _state.update { current ->
+            noteToPersist = null
+            activeNoteIdForBacklinks = null
             val currentEditor = current.editorState ?: return@update current
             val nextEditor = BlockEditorReducer.reduce(
                 state = currentEditor,
@@ -110,7 +112,28 @@ class DesktopWorkspaceController(
 
     fun selectNote(noteId: NoteId, sectionId: BlockId? = null) {
         val freshActiveNotes = repository.listActiveNotes()
-        val targetNote = freshActiveNotes.firstOrNull { it.id == noteId } ?: return
+        val targetNote = freshActiveNotes.firstOrNull { it.id == noteId }
+        if (targetNote == null) {
+            _state.update { current ->
+                val currentEditor = current.editorState ?: return@update current
+                val updatedEditor = BlockEditorReducer.reduce(
+                    state = currentEditor,
+                    action = EditorAction.NavigateToTarget(
+                        targetNoteId = noteId,
+                        targetSectionId = sectionId,
+                    ),
+                    allNotes = freshActiveNotes,
+                    nowMs = clock(),
+                    newBlockId = newBlockId,
+                    newCanvasId = newCanvasId,
+                )
+                current.copy(
+                    activeNotes = freshActiveNotes,
+                    editorState = updatedEditor,
+                )
+            }
+            return
+        }
         val backlinks = repository.getBacklinks(noteId)
         val ancestors = collectAncestorIds(freshActiveNotes, noteId)
 
@@ -219,12 +242,15 @@ class DesktopWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
 
+        var activeNoteId: NoteId? = null
         _state.update { current ->
+            activeNoteId = null
             val currentEditor = current.editorState
             val stillActive = currentEditor?.let { editor ->
                 activeNotes.firstOrNull { it.id == editor.note.id }
             }
             val nextNote = stillActive ?: activeNotes.firstOrNull()
+            activeNoteId = nextNote?.id
             val nextEditor = when {
                 stillActive != null -> currentEditor.copy(note = stillActive)
                 nextNote != null -> BlockEditorState(
@@ -233,14 +259,14 @@ class DesktopWorkspaceController(
                 )
                 else -> null
             }
-            val nextBacklinks = nextNote?.let { repository.getBacklinks(it.id) }.orEmpty()
             current.copy(
                 activeNotes = activeNotes,
                 trashedNotes = trashedNotes,
                 editorState = nextEditor,
-                backlinks = nextBacklinks,
+                backlinks = if (nextNote == null) emptyList() else current.backlinks,
             )
         }
+        activeNoteId?.let { refreshBacklinks(it) }
     }
 
     fun restoreNote(noteId: NoteId) {
@@ -248,7 +274,9 @@ class DesktopWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
 
+        var activeNoteId: NoteId? = null
         _state.update { current ->
+            activeNoteId = null
             val nextEditor = current.editorState ?: activeNotes
                 .firstOrNull { it.id == noteId }
                 ?.let { restored ->
@@ -257,14 +285,15 @@ class DesktopWorkspaceController(
                         focusedBlockId = restored.blocks.firstOrNull()?.id,
                     )
                 }
-            val nextBacklinks = nextEditor?.let { repository.getBacklinks(it.note.id) }.orEmpty()
+            activeNoteId = nextEditor?.note?.id
             current.copy(
                 activeNotes = activeNotes,
                 trashedNotes = trashedNotes,
                 editorState = nextEditor,
-                backlinks = nextBacklinks,
+                backlinks = if (nextEditor == null) emptyList() else current.backlinks,
             )
         }
+        activeNoteId?.let { refreshBacklinks(it) }
     }
 
     fun purgeNote(noteId: NoteId) {
@@ -350,8 +379,28 @@ class DesktopWorkspaceController(
         _state.update { it.copy(toastMessage = null) }
     }
 
+    fun resolveLinkLabel(targetNoteId: NoteId, targetSectionId: BlockId?): ResolvedLink {
+        val targetNote = _state.value.activeNotes.firstOrNull {
+            it.id == targetNoteId && it.deletedAtEpochMs == null
+        } ?: return ResolvedLink(title = "Missing Note", isResolved = false)
+
+        if (targetSectionId == null) {
+            return ResolvedLink(title = targetNote.title, isResolved = true)
+        }
+
+        val heading = targetNote.blocks
+            .filterIsInstance<HeadingBlock>()
+            .firstOrNull { it.id == targetSectionId }
+            ?: return ResolvedLink(title = targetNote.title, isResolved = false)
+
+        return ResolvedLink(
+            title = "${targetNote.title} › ${heading.text}",
+            isResolved = true,
+        )
+    }
+
     fun resolveLink(targetNoteId: NoteId, targetSectionId: BlockId?): ResolvedLink =
-        repository.resolveLinkLabel(targetNoteId, targetSectionId)
+        resolveLinkLabel(targetNoteId, targetSectionId)
 
     fun importImagePayload(
         payload: ClipboardImagePayload,

@@ -301,7 +301,7 @@ class BlockEditorReducerTest {
         val allNotes = listOf(current, target, trashed)
         val initial = BlockEditorState(note = current, focusedBlockId = BlockId("b1"))
 
-        // Existing section
+        // Existing section: highlights section and keeps focusedBlockId = null so it renders nicely
         val ok = BlockEditorReducer.reduce(
             state = initial,
             action = EditorAction.NavigateToTarget(NoteId("n-2"), BlockId("h-1")),
@@ -310,7 +310,7 @@ class BlockEditorReducerTest {
         )
         assertEquals(target, ok.note)
         assertEquals(BlockId("h-1"), ok.highlightSectionId)
-        assertEquals(BlockId("h-1"), ok.focusedBlockId)
+        assertNull(ok.focusedBlockId)
         assertNull(ok.bannerMessage)
 
         // Review Focus #1: missing section opens target note with highlightSectionId = null and banner
@@ -394,5 +394,193 @@ class BlockEditorReducerTest {
         val deleted = BlockEditorReducer.reduce(withImage, EditorAction.DeleteBlock(BlockId("b-img")), listOf(withImage.note), 950L)
         assertEquals(3, deleted.note.blocks.size)
         assertEquals(BlockId("b1"), deleted.focusedBlockId)
+    }
+
+    @Test
+    fun selectLinkPickerNoteRewritesSliceToTitleHashAndSupportsSectionFilterTyping() {
+        val current = note("n-current", "Scratchpad", listOf(textBlock("b1")))
+        val physics = note(
+            id = "n-physics",
+            title = "Physics",
+            blocks = listOf(
+                headingBlock("sec-1", 1, "Mechanics"),
+                headingBlock("sec-2", 2, "Kinematics"),
+            ),
+        )
+        val allNotes = listOf(current, physics)
+
+        val opened = BlockEditorReducer.reduce(
+            state = BlockEditorState(note = current, focusedBlockId = BlockId("b1")),
+            action = EditorAction.UpdateBlockText(BlockId("b1"), "See [[Ph later", cursorOffset = 8),
+            allNotes = allNotes,
+            nowMs = 1000L,
+        )
+        val initialPicker = assertIs<EditorPopup.LinkPicker>(opened.popup)
+        assertNull(initialPicker.selectedNoteId)
+
+        // Clicking "Sections ›" rewrites [[Ph -> [[Physics# and sets cursor right after '#'
+        val drilled = BlockEditorReducer.reduce(
+            state = opened,
+            action = EditorAction.SelectLinkPickerNote(NoteId("n-physics")),
+            allNotes = allNotes,
+            nowMs = 1010L,
+        )
+        assertEquals("See [[Physics# later", assertIs<TextBlock>(drilled.note.blocks.single()).text)
+        val drilledPicker = assertIs<EditorPopup.LinkPicker>(drilled.popup)
+        assertEquals(NoteId("n-physics"), drilledPicker.selectedNoteId)
+        assertEquals("", drilledPicker.query)
+        assertEquals(4, drilledPicker.triggerOffset)
+        assertEquals(14, drilledPicker.endOffset)
+        assertEquals(BlockId("b1") to 14, drilled.pendingCursorOffset)
+
+        // Subsequent typing filters Physics sections without resetting selectedNoteId
+        val filtered = BlockEditorReducer.reduce(
+            state = drilled,
+            action = EditorAction.UpdateBlockText(BlockId("b1"), "See [[Physics#Kin later", cursorOffset = 17),
+            allNotes = allNotes,
+            nowMs = 1020L,
+        )
+        val filteredPicker = assertIs<EditorPopup.LinkPicker>(filtered.popup)
+        assertEquals(NoteId("n-physics"), filteredPicker.selectedNoteId)
+        assertEquals("Kin", filteredPicker.query)
+        assertNull(filtered.pendingCursorOffset)
+
+        // Confirm replaces [[Physics#Kin and places cursor right after ]]
+        val confirmed = BlockEditorReducer.reduce(filtered, EditorAction.PopupConfirm, allNotes, nowMs = 1030L)
+        assertNull(confirmed.popup)
+        assertEquals(
+            "See [[note:n-physics#sec-2]] later",
+            assertIs<TextBlock>(confirmed.note.blocks.single()).text,
+        )
+        assertEquals(BlockId("b1") to 28, confirmed.pendingCursorOffset)
+    }
+
+    @Test
+    fun midTextPopupConfirmSetsExactPendingCursorOffsetForMathAndLinks() {
+        val current = note("n-current", "Notes", listOf(textBlock("b1")))
+        val alpha = note("n-alpha", "Alpha")
+        val allNotes = listOf(current, alpha)
+
+        // /math in the middle of text places cursor inside `$$ | $$`
+        val mathOpened = BlockEditorReducer.reduce(
+            state = BlockEditorState(note = current, focusedBlockId = BlockId("b1")),
+            action = EditorAction.UpdateBlockText(BlockId("b1"), "Before /math after", cursorOffset = 12),
+            allNotes = allNotes,
+            nowMs = 1100L,
+        )
+        val mathConfirmed = BlockEditorReducer.reduce(mathOpened, EditorAction.PopupConfirm, allNotes, nowMs = 1110L)
+        assertEquals("Before $$  $$ after", assertIs<TextBlock>(mathConfirmed.note.blocks.single()).text)
+        // "Before " is length 7; "$$ " is length 3 -> cursor at 10 (inside `$$ | $$`)
+        assertEquals(BlockId("b1") to 10, mathConfirmed.pendingCursorOffset)
+
+        // [[Alpha mid-text places cursor right after ]]
+        val linkOpened = BlockEditorReducer.reduce(
+            state = BlockEditorState(note = current, focusedBlockId = BlockId("b1")),
+            action = EditorAction.UpdateBlockText(BlockId("b1"), "Ref [[Al tail", cursorOffset = 8),
+            allNotes = allNotes,
+            nowMs = 1120L,
+        )
+        val linkConfirmed = BlockEditorReducer.reduce(linkOpened, EditorAction.PopupConfirm, allNotes, nowMs = 1130L)
+        val token = "[[note:n-alpha]]"
+        assertEquals("Ref $token tail", assertIs<TextBlock>(linkConfirmed.note.blocks.single()).text)
+        assertEquals(BlockId("b1") to (4 + token.length), linkConfirmed.pendingCursorOffset)
+    }
+
+    @Test
+    fun insertBlockAfterStampsNowMsOnInsertedBlock() {
+        val initial = BlockEditorState(note = note("n1", "Notes", listOf(textBlock("b1", updatedAt = 100L))))
+        val staleBlock = TextBlock(
+            id = BlockId("b2"),
+            style = TextStyle.PARAGRAPH,
+            updatedAtEpochMs = 42L,
+            text = "Fresh",
+        )
+        val inserted = BlockEditorReducer.reduce(
+            state = initial,
+            action = EditorAction.InsertBlockAfter(afterBlockId = BlockId("b1"), block = staleBlock),
+            allNotes = listOf(initial.note),
+            nowMs = 5_000L,
+        )
+        assertEquals(2, inserted.note.blocks.size)
+        assertEquals(5_000L, inserted.note.blocks[1].updatedAtEpochMs)
+        assertEquals(5_000L, inserted.note.updatedAtEpochMs)
+        assertEquals(BlockId("b2"), inserted.focusedBlockId)
+    }
+
+    @Test
+    fun slashCommandsSupportHeadingsH1ToH3AndCodeBlock() {
+        val initial = BlockEditorState(note = note("n1", "Notes", listOf(textBlock("b1"))), focusedBlockId = BlockId("b1"))
+        val allNotes = listOf(initial.note)
+
+        // /h1, /h2, /h3 replace empty block in place
+        for ((cmd, expectedLevel) in listOf("/h1" to 1, "/h2" to 2, "/h3" to 3)) {
+            val opened = BlockEditorReducer.reduce(
+                state = initial,
+                action = EditorAction.UpdateBlockText(BlockId("b1"), cmd),
+                allNotes = allNotes,
+                nowMs = 1200L,
+            )
+            val confirmed = BlockEditorReducer.reduce(opened, EditorAction.PopupConfirm, allNotes, nowMs = 1210L)
+            val heading = assertIs<HeadingBlock>(confirmed.note.blocks.single())
+            assertEquals(expectedLevel, heading.level)
+            assertEquals(BlockId("b1"), heading.id)
+            assertNull(confirmed.popup)
+        }
+
+        // /code after existing prefix keeps prefix block and inserts CodeBlock below
+        val codeOpened = BlockEditorReducer.reduce(
+            state = initial,
+            action = EditorAction.UpdateBlockText(BlockId("b1"), "Intro /code", cursorOffset = 11),
+            allNotes = allNotes,
+            nowMs = 1220L,
+        )
+        val codeConfirmed = BlockEditorReducer.reduce(
+            state = codeOpened,
+            action = EditorAction.PopupConfirm,
+            allNotes = allNotes,
+            nowMs = 1230L,
+            newBlockId = { BlockId("b-code") },
+        )
+        assertEquals(2, codeConfirmed.note.blocks.size)
+        assertEquals("Intro", assertIs<TextBlock>(codeConfirmed.note.blocks[0]).text)
+        val codeBlock = assertIs<CodeBlock>(codeConfirmed.note.blocks[1])
+        assertEquals(BlockId("b-code"), codeBlock.id)
+        assertEquals(BlockId("b-code"), codeConfirmed.focusedBlockId)
+    }
+
+    @Test
+    fun focusBlockSwitchesFocusAndClearsPopupAndPendingCursorOnUnfocus() {
+        val initial = BlockEditorState(
+            note = note("n1", "Notes", listOf(textBlock("b1"), textBlock("b2"))),
+            focusedBlockId = BlockId("b1"),
+        )
+        val withPopup = BlockEditorReducer.reduce(
+            state = initial,
+            action = EditorAction.UpdateBlockText(BlockId("b1"), "/math"),
+            allNotes = listOf(initial.note),
+            nowMs = 1300L,
+        ).copy(pendingCursorOffset = BlockId("b1") to 5)
+
+        // Focusing another block switches focus and dismisses popup belonging to b1
+        val switched = BlockEditorReducer.reduce(
+            state = withPopup,
+            action = EditorAction.FocusBlock(BlockId("b2")),
+            allNotes = listOf(withPopup.note),
+            nowMs = 1310L,
+        )
+        assertEquals(BlockId("b2"), switched.focusedBlockId)
+        assertNull(switched.popup)
+        assertNull(switched.pendingCursorOffset)
+
+        // Focusing null exits edit mode cleanly
+        val unfocused = BlockEditorReducer.reduce(
+            state = withPopup,
+            action = EditorAction.FocusBlock(null),
+            allNotes = listOf(withPopup.note),
+            nowMs = 1320L,
+        )
+        assertNull(unfocused.focusedBlockId)
+        assertNull(unfocused.popup)
+        assertNull(unfocused.pendingCursorOffset)
     }
 }

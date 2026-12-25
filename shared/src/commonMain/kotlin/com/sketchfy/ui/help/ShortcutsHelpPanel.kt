@@ -68,6 +68,9 @@ object ShortcutsCatalog {
         ShortcutEntry(ShortcutCategory.MARKDOWN, "$$...$$", "Display LaTeX math equation"),
         ShortcutEntry(ShortcutCategory.MARKDOWN, "[[", "Link to another Note or Section"),
         // Slash Commands
+        ShortcutEntry(ShortcutCategory.SLASH, "/h1", "Insert a Heading 1 block"),
+        ShortcutEntry(ShortcutCategory.SLASH, "/h2", "Insert a Heading 2 block"),
+        ShortcutEntry(ShortcutCategory.SLASH, "/h3", "Insert a Heading 3 block"),
         ShortcutEntry(ShortcutCategory.SLASH, "/ink", "Insert an Ink Canvas block"),
         ShortcutEntry(ShortcutCategory.SLASH, "/code", "Insert a Code Block"),
         ShortcutEntry(ShortcutCategory.SLASH, "/image", "Insert an Image Block"),
@@ -75,6 +78,7 @@ object ShortcutsCatalog {
         // Keyboard
         ShortcutEntry(ShortcutCategory.KEYBOARD, "Ctrl+K", "Open Quick Search for Notes and Sections"),
         ShortcutEntry(ShortcutCategory.KEYBOARD, "Ctrl+V", "Paste clipboard image as an Image Block"),
+        ShortcutEntry(ShortcutCategory.KEYBOARD, "Escape", "Exit block edit / close modal"),
         ShortcutEntry(ShortcutCategory.KEYBOARD, "Right-click / +", "Open block actions or insert a new block"),
         ShortcutEntry(ShortcutCategory.KEYBOARD, "Undo / Redo", "Undo (Ctrl+Z) or Redo (Ctrl+Y / Ctrl+Shift+Z)"),
         // Stylus
@@ -122,7 +126,7 @@ fun ShortcutsHelpPanel(
     ) {
         Surface(
             modifier = Modifier
-                .widthIn(min = 380.dp, max = 600.dp)
+                .widthIn(max = 600.dp)
                 .fillMaxWidth()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },

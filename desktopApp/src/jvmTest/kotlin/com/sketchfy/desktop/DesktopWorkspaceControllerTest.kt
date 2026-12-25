@@ -7,6 +7,7 @@ import com.sketchfy.db.SketchfyDatabase
 import com.sketchfy.domain.model.BlockId
 import com.sketchfy.domain.model.HeadingBlock
 import com.sketchfy.domain.model.ImageBlock
+import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
 import com.sketchfy.ui.editor.EditorAction
@@ -17,6 +18,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -257,15 +260,164 @@ class DesktopWorkspaceControllerTest {
             val sectionHit = hits.firstOrNull { it.noteId == targetNoteId && it.sectionId == headingId }
             assertNotNull(sectionHit)
 
-            // Select the hit and verify direct navigation + section highlight
+            // Select the hit and verify direct navigation + section highlight (rendered, not raw edit)
             controller.selectSearchHit(sectionHit)
             val afterNav = controller.state.value
             assertEquals(false, afterNav.isQuickSearchOpen)
             assertEquals(targetNoteId, afterNav.editorState?.note?.id)
             assertEquals(headingId, afterNav.editorState?.highlightSectionId)
-            assertEquals(headingId, afterNav.editorState?.focusedBlockId)
+            assertNull(afterNav.editorState?.focusedBlockId)
         } finally {
             close()
         }
+    }
+
+    @Test
+    fun `selecting missing or trashed note link surfaces linked note not found banner`() = withTempVault { vaultDir ->
+        var now = 50_000L
+        val (controller, close) = openController(vaultDir) { now += 10; now }
+        try {
+            val welcomeId = controller.state.value.editorState!!.note.id
+
+            // Create and trash a target note
+            controller.createNote(parentId = null)
+            val trashedNoteId = controller.state.value.editorState!!.note.id
+            controller.dispatchEditorAction(EditorAction.UpdateTitle("Ephemeral"))
+            controller.selectNote(welcomeId)
+            controller.trashNote(trashedNoteId)
+
+            // Clicking a link to the trashed note keeps current note and shows banner
+            controller.selectNote(trashedNoteId)
+            assertEquals(welcomeId, controller.state.value.editorState?.note?.id)
+            assertEquals("Linked note not found", controller.state.value.editorState?.bannerMessage)
+
+            // Dismiss banner and click a completely missing note ID
+            controller.dispatchEditorAction(EditorAction.DismissBanner)
+            assertNull(controller.state.value.editorState?.bannerMessage)
+
+            controller.selectNote(NoteId("non-existent-note-id"))
+            assertEquals(welcomeId, controller.state.value.editorState?.note?.id)
+            assertEquals("Linked note not found", controller.state.value.editorState?.bannerMessage)
+        } finally {
+            close()
+        }
+    }
+
+    @Test
+    fun `in-memory resolveLinkLabel reflects renames section edits and trash without stale hits`() = withTempVault { vaultDir ->
+        var now = 60_000L
+        val (controller, close) = openController(vaultDir) { now += 10; now }
+        try {
+            controller.createNote(parentId = null)
+            val targetNoteId = controller.state.value.editorState!!.note.id
+            controller.dispatchEditorAction(EditorAction.UpdateTitle("Physics"))
+            val firstBlockId = controller.state.value.editorState!!.note.blocks.first().id
+            val sectionId = BlockId.new()
+            controller.dispatchEditorAction(
+                EditorAction.InsertBlockAfter(
+                    afterBlockId = firstBlockId,
+                    block = HeadingBlock(id = sectionId, level = 1, updatedAtEpochMs = now, text = "Mechanics"),
+                ),
+            )
+
+            // Initial resolution
+            val initialNoteLink = controller.resolveLinkLabel(targetNoteId, null)
+            assertTrue(initialNoteLink.isResolved)
+            assertEquals("Physics", initialNoteLink.title)
+
+            val initialSectionLink = controller.resolveLinkLabel(targetNoteId, sectionId)
+            assertTrue(initialSectionLink.isResolved)
+            assertEquals("Physics › Mechanics", initialSectionLink.title)
+
+            // Rename note title and section heading
+            controller.dispatchEditorAction(EditorAction.UpdateTitle("Classical Physics"))
+            controller.dispatchEditorAction(EditorAction.UpdateBlockText(sectionId, "Dynamics"))
+
+            val renamedSectionLink = controller.resolveLinkLabel(targetNoteId, sectionId)
+            assertTrue(renamedSectionLink.isResolved)
+            assertEquals("Classical Physics › Dynamics", renamedSectionLink.title)
+
+            // Missing section on existing note
+            val missingSection = controller.resolveLinkLabel(targetNoteId, BlockId("deleted-sec"))
+            assertFalse(missingSection.isResolved)
+            assertEquals("Classical Physics", missingSection.title)
+
+            // Trash note -> resolves as Missing Note
+            controller.trashNote(targetNoteId)
+            val trashedLink = controller.resolveLinkLabel(targetNoteId, sectionId)
+            assertFalse(trashedLink.isResolved)
+            assertEquals("Missing Note", trashedLink.title)
+
+            // Restore note -> resolves again immediately
+            controller.restoreNote(targetNoteId)
+            val restoredLink = controller.resolveLinkLabel(targetNoteId, sectionId)
+            assertTrue(restoredLink.isResolved)
+            assertEquals("Classical Physics › Dynamics", restoredLink.title)
+        } finally {
+            close()
+        }
+    }
+
+    @Test
+    fun `trashNote and restoreNote refresh backlinks accurately`() = withTempVault { vaultDir ->
+        var now = 70_000L
+        val (controller, close) = openController(vaultDir) { now += 10; now }
+        try {
+            // Create target note B
+            controller.createNote(parentId = null)
+            val targetId = controller.state.value.editorState!!.note.id
+            controller.dispatchEditorAction(EditorAction.UpdateTitle("Target Note"))
+
+            // Create source note A that links to target note B
+            controller.createNote(parentId = null)
+            val sourceId = controller.state.value.editorState!!.note.id
+            controller.dispatchEditorAction(EditorAction.UpdateTitle("Source Note"))
+            val sourceBlockId = controller.state.value.editorState!!.note.blocks.first().id
+            controller.dispatchEditorAction(
+                EditorAction.UpdateBlockText(sourceBlockId, "Links to [[note:${targetId.value}]]"),
+            )
+
+            // Navigate to target note B and verify backlink from source A
+            controller.selectNote(targetId)
+            assertEquals(1, controller.state.value.backlinks.size)
+            assertEquals(sourceId, controller.state.value.backlinks.first().sourceNoteId)
+
+            // Trash source note A while viewing target note B -> backlink disappears
+            controller.trashNote(sourceId)
+            assertEquals(targetId, controller.state.value.editorState?.note?.id)
+            assertTrue(controller.state.value.backlinks.isEmpty())
+
+            // Restore source note A while viewing target note B -> backlink reappears
+            controller.restoreNote(sourceId)
+            assertEquals(targetId, controller.state.value.editorState?.note?.id)
+            assertEquals(1, controller.state.value.backlinks.size)
+            assertEquals(sourceId, controller.state.value.backlinks.first().sourceNoteId)
+        } finally {
+            close()
+        }
+    }
+
+    @Test
+    fun `readImageFileResult reports Invalid for unsupported or empty files and Selected for valid PNG`() = withTempVault { vaultDir ->
+        val txtFile = vaultDir.resolve("notes.txt")
+        Files.writeString(txtFile, "not an image")
+        val unsupported = DesktopClipboard.readImageFileResult(txtFile)
+        assertIs<ImagePickResult.Invalid>(unsupported)
+        assertTrue(unsupported.reason.contains("Unsupported", ignoreCase = true))
+
+        val emptyPng = vaultDir.resolve("empty.png")
+        Files.write(emptyPng, ByteArray(0))
+        val emptyResult = DesktopClipboard.readImageFileResult(emptyPng)
+        assertIs<ImagePickResult.Invalid>(emptyResult)
+
+        val validPng = vaultDir.resolve("valid.png")
+        val image = BufferedImage(16, 12, BufferedImage.TYPE_INT_ARGB)
+        val encoded = DesktopClipboard.encodeImageToPngPayload(image)
+        Files.write(validPng, encoded.bytes)
+        val validResult = DesktopClipboard.readImageFileResult(validPng)
+        val selected = assertIs<ImagePickResult.Selected>(validResult)
+        assertEquals("image/png", selected.payload.mimeType)
+        assertEquals(16, selected.payload.widthPx)
+        assertEquals(12, selected.payload.heightPx)
     }
 }

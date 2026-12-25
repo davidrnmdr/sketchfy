@@ -99,4 +99,39 @@ class LaTeXSafetyAndHighlighterTest {
         val sample = "  See  formula: "
         assertEquals(sample, splitInlineTokens(sample).joinToString(""))
     }
+
+    @Test
+    fun highlightCodeLatexDerivativeApostropheDoesNotColorRestOfLineAsString() {
+        val tex = "\\frac{d}{dx} f'(x) = 2x % derivative"
+        val highlighted = highlightCode(tex, "latex")
+
+        val stringSpans = highlighted.spanStyles.filter { it.item.color == CatppuccinMocha.Green }
+        assertTrue(stringSpans.isEmpty(), "Expected no string spans in LaTeX derivative, got $stringSpans")
+
+        val keywordSpans = highlighted.spanStyles
+            .filter { it.item.color == CatppuccinMocha.Mauve }
+            .map { tex.substring(it.start, it.end) }
+        assertTrue("\\frac" in keywordSpans, "Expected \\frac keyword span, got $keywordSpans")
+
+        val commentSpans = highlighted.spanStyles
+            .filter { it.item.color == CatppuccinMocha.Overlay1 }
+            .map { tex.substring(it.start, it.end) }
+        assertEquals(listOf("% derivative"), commentSpans)
+    }
+
+    @Test
+    fun highlightCodeRustLifetimesDoNotColorRestOfLineWhileCharLiteralsStillHighlight() {
+        val rust = "fn borrow<'a>(s: &'a str) -> char { let c = 'x'; let nl = '\\n'; c }"
+        val highlighted = highlightCode(rust, "rust")
+
+        val stringTokens = highlighted.spanStyles
+            .filter { it.item.color == CatppuccinMocha.Green }
+            .map { rust.substring(it.start, it.end) }
+        assertEquals(listOf("'x'", "'\\n'"), stringTokens)
+
+        val keywordTokens = highlighted.spanStyles
+            .filter { it.item.color == CatppuccinMocha.Mauve }
+            .map { rust.substring(it.start, it.end) }
+        assertTrue("fn" in keywordTokens && "let" in keywordTokens, "Expected fn/let keywords, got $keywordTokens")
+    }
 }

@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -44,12 +45,15 @@ fun CodeBlockView(
     onChangeLanguage: (String) -> Unit,
     onChangeSource: (String) -> Unit,
     onDelete: () -> Unit,
+    onFocus: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var languageMenuExpanded by remember(block.id) { mutableStateOf(false) }
+    var wasFocused by remember(block.id) { mutableStateOf(false) }
     val textState = remember(block.id) { TextFieldState(initialText = block.code) }
     var lastEmitted by remember(block.id) { mutableStateOf(block.code) }
     val latestOnChangeSource by rememberUpdatedState(onChangeSource)
+    val latestOnFocus by rememberUpdatedState(onFocus)
 
     LaunchedEffect(block.id, block.code) {
         if (block.code != lastEmitted && block.code != textState.text.toString()) {
@@ -79,7 +83,14 @@ fun CodeBlockView(
     }
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .onFocusChanged { focusState ->
+                if (focusState.hasFocus && !wasFocused) {
+                    latestOnFocus()
+                }
+                wasFocused = focusState.hasFocus
+            },
         shape = RoundedCornerShape(8.dp),
         color = CatppuccinMocha.Crust,
         border = BorderStroke(1.dp, CatppuccinMocha.Surface0),

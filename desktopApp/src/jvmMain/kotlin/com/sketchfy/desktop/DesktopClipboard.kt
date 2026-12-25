@@ -40,6 +40,12 @@ data class ClipboardImagePayload(
     }
 }
 
+sealed interface ImagePickResult {
+    data object Cancelled : ImagePickResult
+    data class Selected(val payload: ClipboardImagePayload) : ImagePickResult
+    data class Invalid(val reason: String) : ImagePickResult
+}
+
 object DesktopClipboard {
     private val supportedExtensions = mapOf(
         "png" to "image/png",
@@ -90,39 +96,61 @@ object DesktopClipboard {
         )
     }
 
-    fun readImageFile(path: Path): ClipboardImagePayload? {
-        if (!Files.isRegularFile(path)) return null
-        val fileSize = runCatching { Files.size(path) }.getOrNull() ?: return null
-        if (fileSize <= 0L || fileSize > MAX_IMAGE_IMPORT_BYTES.toLong()) return null
+    fun readImageFileResult(path: Path): ImagePickResult {
+        if (!Files.isRegularFile(path)) {
+            return ImagePickResult.Invalid("Selected path is not a readable file")
+        }
+        val fileSize = runCatching { Files.size(path) }.getOrNull()
+            ?: return ImagePickResult.Invalid("Could not read selected file size")
+        if (fileSize <= 0L) {
+            return ImagePickResult.Invalid("Selected image file is empty")
+        }
+        if (fileSize > MAX_IMAGE_IMPORT_BYTES.toLong()) {
+            val maxMb = MAX_IMAGE_IMPORT_BYTES / (1024 * 1024)
+            return ImagePickResult.Invalid("Image exceeds maximum size of $maxMb MB")
+        }
 
         val extension = path.fileName?.toString()?.substringAfterLast('.', missingDelimiterValue = "")?.lowercase()
-            ?: return null
-        val mimeType = supportedExtensions[extension] ?: return null
+            .orEmpty()
+        val mimeType = supportedExtensions[extension]
+            ?: return ImagePickResult.Invalid("Unsupported image format (use PNG, JPEG, or WebP)")
 
-        val bytes = runCatching { Files.readAllBytes(path) }.getOrNull() ?: return null
-        val (width, height) = readDimensions(bytes) ?: return null
-        if (width <= 0 || height <= 0) return null
+        val bytes = runCatching { Files.readAllBytes(path) }.getOrNull()
+            ?: return ImagePickResult.Invalid("Could not read selected image file")
+        val (width, height) = readDimensions(bytes)
+            ?: return ImagePickResult.Invalid("Could not decode image dimensions")
+        if (width <= 0 || height <= 0) {
+            return ImagePickResult.Invalid("Invalid image dimensions (${width}x${height})")
+        }
 
-        return ClipboardImagePayload(
-            bytes = bytes,
-            mimeType = mimeType,
-            widthPx = width,
-            heightPx = height,
+        return ImagePickResult.Selected(
+            ClipboardImagePayload(
+                bytes = bytes,
+                mimeType = mimeType,
+                widthPx = width,
+                heightPx = height,
+            ),
         )
     }
 
-    fun pickImageFile(parentFrame: Frame? = null): ClipboardImagePayload? {
-        val dialog = FileDialog(parentFrame, "Insert Image", FileDialog.LOAD).apply {
-            filenameFilter = FilenameFilter { _, name ->
+    fun readImageFile(path: Path): ClipboardImagePayload? =
+        (readImageFileResult(path) as? ImagePickResult.Selected)?.payload
+
+    fun pickImageFile(parentFrame: Frame? = null): ImagePickResult {
+        val dialog = FileDialog(parentFrame, "Insert Image", FileDialog.LOAD)
+        return try {
+            dialog.filenameFilter = FilenameFilter { _, name ->
                 val ext = name.substringAfterLast('.', missingDelimiterValue = "").lowercase()
                 ext in supportedExtensions
             }
-            file = "*.png;*.jpg;*.jpeg;*.webp"
-            isVisible = true
+            dialog.file = "*.png;*.jpg;*.jpeg;*.webp"
+            dialog.isVisible = true
+            val directory = dialog.directory ?: return ImagePickResult.Cancelled
+            val fileName = dialog.file ?: return ImagePickResult.Cancelled
+            readImageFileResult(Path.of(directory, fileName))
+        } finally {
+            dialog.dispose()
         }
-        val directory = dialog.directory ?: return null
-        val fileName = dialog.file ?: return null
-        return readImageFile(Path.of(directory, fileName))
     }
 
     private fun readDimensions(bytes: ByteArray): Pair<Int, Int>? {

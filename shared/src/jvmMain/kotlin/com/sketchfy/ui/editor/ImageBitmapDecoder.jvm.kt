@@ -8,7 +8,7 @@ actual fun decodeImageBitmap(bytes: ByteArray): ImageBitmap? {
     if (bytes.isEmpty()) return null
     return try {
         Image.makeFromEncoded(bytes).toComposeImageBitmap()
-    } catch (_: Throwable) {
+    } catch (_: Exception) {
         null
     }
 }

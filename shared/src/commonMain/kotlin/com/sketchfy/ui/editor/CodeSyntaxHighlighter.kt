@@ -25,6 +25,12 @@ private val StringStyle = SpanStyle(color = CatppuccinMocha.Green)
 private val NumberStyle = SpanStyle(color = CatppuccinMocha.Peach)
 private val CommentStyle = SpanStyle(color = CatppuccinMocha.Overlay1)
 
+private enum class SingleQuoteMode {
+    STRING,
+    RUST_CHAR_ONLY,
+    NONE,
+}
+
 private data class LanguageSpec(
     val keywords: Set<String>,
     val lineComment: String? = null,
@@ -32,6 +38,7 @@ private data class LanguageSpec(
     val backtickStrings: Boolean = false,
     val caseInsensitiveKeywords: Boolean = false,
     val latexCommands: Boolean = false,
+    val singleQuoteMode: SingleQuoteMode = SingleQuoteMode.STRING,
 )
 
 private val C_STYLE_COMMON = setOf(
@@ -70,6 +77,7 @@ private val SPECS: Map<String, LanguageSpec> = mapOf(
         ),
         lineComment = "//",
         blockComment = true,
+        singleQuoteMode = SingleQuoteMode.RUST_CHAR_ONLY,
     ),
     "java" to LanguageSpec(
         keywords = C_STYLE_COMMON + setOf(
@@ -137,6 +145,7 @@ private val SPECS: Map<String, LanguageSpec> = mapOf(
         keywords = emptySet(),
         lineComment = "%",
         latexCommands = true,
+        singleQuoteMode = SingleQuoteMode.NONE,
     ),
 )
 
@@ -175,10 +184,26 @@ fun highlightCode(source: String, language: String): AnnotatedString {
                     i = end
                 }
 
-                source[i] == '"' || source[i] == '\'' || (spec.backtickStrings && source[i] == '`') -> {
+                source[i] == '"' || (spec.backtickStrings && source[i] == '`') -> {
                     val end = scanQuoted(source, i, source[i])
                     addStyle(StringStyle, i, end)
                     i = end
+                }
+
+                source[i] == '\'' && spec.singleQuoteMode == SingleQuoteMode.STRING -> {
+                    val end = scanQuoted(source, i, '\'')
+                    addStyle(StringStyle, i, end)
+                    i = end
+                }
+
+                source[i] == '\'' && spec.singleQuoteMode == SingleQuoteMode.RUST_CHAR_ONLY -> {
+                    val end = scanRustCharLiteral(source, i)
+                    if (end != null) {
+                        addStyle(StringStyle, i, end)
+                        i = end
+                    } else {
+                        i++
+                    }
                 }
 
                 spec.latexCommands && source[i] == '\\' && i + 1 < n && source[i + 1].isLetter() -> {
@@ -209,6 +234,29 @@ fun highlightCode(source: String, language: String): AnnotatedString {
             }
         }
     }
+}
+
+private fun scanRustCharLiteral(source: String, start: Int): Int? {
+    val n = source.length
+    if (start + 2 >= n || source[start] != '\'') return null
+    val next = source[start + 1]
+    if (next == '\'' || next == '\n') return null
+    if (next != '\\') {
+        return if (source[start + 2] == '\'') start + 3 else null
+    }
+    if (start + 3 >= n) return null
+    val esc = source[start + 2]
+    if (esc == 'x' && start + 5 < n && source[start + 5] == '\'') {
+        return start + 6
+    }
+    if (esc == 'u' && start + 3 < n && source[start + 3] == '{') {
+        var j = start + 4
+        while (j < n && source[j] != '}' && source[j] != '\n' && j - start <= 12) {
+            j++
+        }
+        return if (j < n && source[j] == '}' && j + 1 < n && source[j + 1] == '\'') j + 2 else null
+    }
+    return if (source[start + 3] == '\'') start + 4 else null
 }
 
 private fun scanQuoted(source: String, start: Int, quote: Char): Int {

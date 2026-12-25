@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -45,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -58,6 +60,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +85,8 @@ import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle as BlockTextStyle
 import com.sketchfy.ui.theme.CatppuccinMocha
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun NoteEditorScreen(
@@ -111,18 +118,44 @@ fun NoteEditorScreen(
     }
 
     val scrollState = rememberScrollState()
+    val blockYPositions = remember(state.note.id) { mutableStateMapOf<BlockId, Int>() }
+
+    LaunchedEffect(state.note.id) {
+        if (state.highlightSectionId == null) {
+            scrollState.scrollTo(0)
+        }
+    }
+
+    LaunchedEffect(state.note.id, state.highlightSectionId) {
+        val targetSectionId = state.highlightSectionId ?: return@LaunchedEffect
+        val targetY = snapshotFlow { blockYPositions[targetSectionId] }
+            .filterNotNull()
+            .first()
+        scrollState.animateScrollTo(targetY.coerceAtLeast(0))
+    }
+
+    val unfocusBlockIfNeeded = {
+        if (state.focusedBlockId != null) {
+            onAction(EditorAction.FocusBlock(null))
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Base),
+            .background(CatppuccinMocha.Base)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = unfocusBlockIfNeeded,
+            )
+            .verticalScroll(scrollState),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
             modifier = Modifier
                 .widthIn(max = 840.dp)
-                .fillMaxSize()
-                .verticalScroll(scrollState)
+                .fillMaxWidth()
                 .padding(horizontal = 32.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -137,6 +170,7 @@ fun NoteEditorScreen(
                 noteId = state.note.id,
                 title = state.note.title,
                 onChangeTitle = { onAction(EditorAction.UpdateTitle(it)) },
+                onFocus = unfocusBlockIfNeeded,
             )
 
             HorizontalDivider(color = CatppuccinMocha.Surface0, thickness = 1.dp)
@@ -150,7 +184,7 @@ fun NoteEditorScreen(
                                 block = TextBlock(
                                     id = BlockId.new(),
                                     style = BlockTextStyle.PARAGRAPH,
-                                    updatedAtEpochMs = state.note.updatedAtEpochMs,
+                                    updatedAtEpochMs = 0L,
                                     text = "",
                                 ),
                             ),
@@ -165,17 +199,24 @@ fun NoteEditorScreen(
                             isFocused = block.id == state.focusedBlockId,
                             isHighlighted = block.id == state.highlightSectionId,
                             activePopup = state.popup?.takeIf { it.blockId == block.id },
+                            pendingCursorOffset = state.pendingCursorOffset
+                                ?.takeIf { it.first == block.id }
+                                ?.second,
                             allNotes = allNotes,
                             imageAssetStore = imageAssetStore,
                             resolveLink = resolveLink,
                             onAction = onAction,
                             onNavigateLink = onNavigateLink,
                             onPasteImage = onPasteImage,
+                            onUnfocusTextBlock = unfocusBlockIfNeeded,
                             onRequestImage = {
                                 val picker = onRequestImagePicker
                                 if (picker != null) picker(block.id) else onPasteImage()
                             },
                             inkCanvasSlot = inkCanvasSlot,
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                blockYPositions[block.id] = coords.positionInParent().y.toInt()
+                            },
                         )
                     }
                 }
@@ -232,10 +273,13 @@ private fun NoteTitleField(
     noteId: NoteId,
     title: String,
     onChangeTitle: (String) -> Unit,
+    onFocus: () -> Unit,
 ) {
     val titleState = remember(noteId) { TextFieldState(initialText = title) }
     var lastEmitted by remember(noteId) { mutableStateOf(title) }
+    var wasFocused by remember(noteId) { mutableStateOf(false) }
     val latestOnChangeTitle by rememberUpdatedState(onChangeTitle)
+    val latestOnFocus by rememberUpdatedState(onFocus)
 
     LaunchedEffect(noteId, title) {
         if (title != lastEmitted && title != titleState.text.toString()) {
@@ -259,6 +303,12 @@ private fun NoteTitleField(
         state = titleState,
         modifier = Modifier
             .fillMaxWidth()
+            .onFocusChanged { focusState ->
+                if (focusState.isFocused && !wasFocused) {
+                    latestOnFocus()
+                }
+                wasFocused = focusState.isFocused
+            }
             .padding(vertical = 4.dp),
         textStyle = TextStyle(
             color = CatppuccinMocha.Text,
@@ -309,14 +359,17 @@ private fun EditorBlockRow(
     isFocused: Boolean,
     isHighlighted: Boolean,
     activePopup: EditorPopup?,
+    pendingCursorOffset: Int?,
     allNotes: List<Note>,
     imageAssetStore: ImageAssetStore?,
     resolveLink: (NoteId, BlockId?) -> ResolvedLink,
     onAction: (EditorAction) -> Unit,
     onNavigateLink: (NoteId, BlockId?) -> Unit,
     onPasteImage: () -> Unit,
+    onUnfocusTextBlock: () -> Unit,
     onRequestImage: () -> Unit,
     inkCanvasSlot: @Composable (InkCanvasBlock) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember(block.id) { mutableStateOf(false) }
     val plusInteraction = remember { MutableInteractionSource() }
@@ -333,7 +386,7 @@ private fun EditorBlockRow(
     }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .pointerInput(block.id) {
                 awaitPointerEventScope {
@@ -367,7 +420,6 @@ private fun EditorBlockRow(
 
             BlockContextMenu(
                 expanded = menuExpanded,
-                timestampMs = block.updatedAtEpochMs,
                 onDismiss = { menuExpanded = false },
                 onInsertBlock = { newBlock ->
                     menuExpanded = false
@@ -382,7 +434,7 @@ private fun EditorBlockRow(
                     val linkBlock = TextBlock(
                         id = BlockId.new(),
                         style = BlockTextStyle.PARAGRAPH,
-                        updatedAtEpochMs = block.updatedAtEpochMs,
+                        updatedAtEpochMs = 0L,
                         text = "",
                     )
                     onAction(EditorAction.InsertBlockAfter(afterBlockId = block.id, block = linkBlock))
@@ -411,6 +463,7 @@ private fun EditorBlockRow(
                             text = block.text,
                             headingLevel = block.level,
                             hasActivePopup = activePopup != null,
+                            pendingCursorOffset = pendingCursorOffset,
                             onChangeText = { text, cursor ->
                                 onAction(EditorAction.UpdateBlockText(block.id, text, cursor))
                             },
@@ -435,6 +488,7 @@ private fun EditorBlockRow(
                             text = block.text,
                             headingLevel = null,
                             hasActivePopup = activePopup != null,
+                            pendingCursorOffset = pendingCursorOffset,
                             onChangeText = { text, cursor ->
                                 onAction(EditorAction.UpdateBlockText(block.id, text, cursor))
                             },
@@ -462,6 +516,7 @@ private fun EditorBlockRow(
                             onAction(EditorAction.UpdateCodeBlock(block.id, block.language, source))
                         },
                         onDelete = { onAction(EditorAction.DeleteBlock(block.id)) },
+                        onFocus = onUnfocusTextBlock,
                     )
                 }
 
@@ -473,6 +528,7 @@ private fun EditorBlockRow(
                             onAction(EditorAction.UpdateBlockText(block.id, caption))
                         },
                         onDelete = { onAction(EditorAction.DeleteBlock(block.id)) },
+                        onFocus = onUnfocusTextBlock,
                     )
                 }
 
@@ -526,11 +582,15 @@ private fun EditableTextBlockField(
     text: String,
     headingLevel: Int?,
     hasActivePopup: Boolean,
+    pendingCursorOffset: Int?,
     onChangeText: (String, Int) -> Unit,
     onAction: (EditorAction) -> Unit,
     onPasteImage: () -> Unit,
 ) {
-    val textState = remember(blockId) { TextFieldState(initialText = text) }
+    val textState = remember(blockId) {
+        val initialCursor = pendingCursorOffset?.coerceIn(0, text.length) ?: text.length
+        TextFieldState(initialText = text, initialSelection = TextRange(initialCursor))
+    }
     var lastEmitted by remember(blockId) { mutableStateOf(text) }
     val focusRequester = remember(blockId) { FocusRequester() }
     val latestOnChangeText by rememberUpdatedState(onChangeText)
@@ -540,8 +600,19 @@ private fun EditableTextBlockField(
         focusRequester.requestFocus()
     }
 
-    LaunchedEffect(blockId, text) {
-        if (text != lastEmitted && text != textState.text.toString()) {
+    LaunchedEffect(blockId, text, pendingCursorOffset) {
+        val targetCursor = pendingCursorOffset?.coerceIn(0, text.length)
+        val externalTextChanged = text != lastEmitted && text != textState.text.toString()
+        if (targetCursor != null) {
+            lastEmitted = text
+            textState.edit {
+                if (asCharSequence().toString() != text) {
+                    replace(0, length, text)
+                }
+                selection = TextRange(targetCursor)
+            }
+            focusRequester.requestFocus()
+        } else if (externalTextChanged) {
             lastEmitted = text
             textState.setTextAndPlaceCursorAtEnd(text)
         }
@@ -593,6 +664,19 @@ private fun EditableTextBlockField(
                     }
                 } else {
                     when {
+                        (event.key == Key.Enter || event.key == Key.NumPadEnter) && !event.isShiftPressed -> {
+                            val currentText = textState.text.toString()
+                            if (headingLevel == null && isPendingCodeFence(currentText)) {
+                                false
+                            } else {
+                                if (currentText != lastEmitted) {
+                                    lastEmitted = currentText
+                                    latestOnChangeText(currentText, textState.selection.end)
+                                }
+                                onAction(EditorAction.SplitBlock(blockId, textState.selection.start))
+                                true
+                            }
+                        }
                         event.key == Key.Escape -> {
                             onAction(EditorAction.FocusBlock(null))
                             true
@@ -622,6 +706,12 @@ private fun EditableTextBlockField(
     )
 }
 
+private fun isPendingCodeFence(text: String): Boolean {
+    if (!text.startsWith("```") || text.contains('\n')) return false
+    val language = text.substring(3).trim()
+    return language.none { it.isWhitespace() || it == '`' }
+}
+
 private fun editorTextStyleForHeading(level: Int?): TextStyle = when (level) {
     1 -> TextStyle(color = CatppuccinMocha.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp)
     2 -> TextStyle(color = CatppuccinMocha.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, lineHeight = 28.sp)
@@ -632,7 +722,6 @@ private fun editorTextStyleForHeading(level: Int?): TextStyle = when (level) {
 @Composable
 private fun BlockContextMenu(
     expanded: Boolean,
-    timestampMs: Long,
     onDismiss: () -> Unit,
     onInsertBlock: (Block) -> Unit,
     onInsertImage: () -> Unit,
@@ -646,23 +735,23 @@ private fun BlockContextMenu(
     ) {
         DropdownMenuItem(
             text = { Text("Heading 1", color = CatppuccinMocha.Text, fontSize = 13.sp) },
-            onClick = { onInsertBlock(HeadingBlock(BlockId.new(), 1, timestampMs, "")) },
+            onClick = { onInsertBlock(HeadingBlock(BlockId.new(), 1, 0L, "")) },
         )
         DropdownMenuItem(
             text = { Text("Heading 2", color = CatppuccinMocha.Text, fontSize = 13.sp) },
-            onClick = { onInsertBlock(HeadingBlock(BlockId.new(), 2, timestampMs, "")) },
+            onClick = { onInsertBlock(HeadingBlock(BlockId.new(), 2, 0L, "")) },
         )
         DropdownMenuItem(
             text = { Text("Text", color = CatppuccinMocha.Text, fontSize = 13.sp) },
-            onClick = { onInsertBlock(TextBlock(BlockId.new(), BlockTextStyle.PARAGRAPH, timestampMs, "")) },
+            onClick = { onInsertBlock(TextBlock(BlockId.new(), BlockTextStyle.PARAGRAPH, 0L, "")) },
         )
         DropdownMenuItem(
             text = { Text("Code Block", color = CatppuccinMocha.Text, fontSize = 13.sp) },
-            onClick = { onInsertBlock(CodeBlock(BlockId.new(), timestampMs, language = "kotlin", code = "")) },
+            onClick = { onInsertBlock(CodeBlock(BlockId.new(), 0L, language = "kotlin", code = "")) },
         )
         DropdownMenuItem(
             text = { Text("LaTeX Math", color = CatppuccinMocha.Text, fontSize = 13.sp) },
-            onClick = { onInsertBlock(TextBlock(BlockId.new(), BlockTextStyle.PARAGRAPH, timestampMs, "$$  $$")) },
+            onClick = { onInsertBlock(TextBlock(BlockId.new(), BlockTextStyle.PARAGRAPH, 0L, "$$  $$")) },
         )
         DropdownMenuItem(
             text = { Text("Image Block", color = CatppuccinMocha.Text, fontSize = 13.sp) },
@@ -670,7 +759,7 @@ private fun BlockContextMenu(
         )
         DropdownMenuItem(
             text = { Text("Ink Canvas", color = CatppuccinMocha.Text, fontSize = 13.sp) },
-            onClick = { onInsertBlock(InkCanvasBlock(BlockId.new(), timestampMs, CanvasId.new())) },
+            onClick = { onInsertBlock(InkCanvasBlock(BlockId.new(), 0L, CanvasId.new())) },
         )
         DropdownMenuItem(
             text = { Text("Link", color = CatppuccinMocha.Blue, fontSize = 13.sp) },
@@ -691,7 +780,13 @@ private fun SlashMenuPopup(
 ) {
     val commands = remember(popup.query) { BlockEditorReducer.matchingSlashCommands(popup.query) }
     Surface(
-        modifier = Modifier.widthIn(min = 240.dp, max = 340.dp),
+        modifier = Modifier
+            .widthIn(min = 240.dp, max = 340.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
         shape = RoundedCornerShape(8.dp),
         color = CatppuccinMocha.Surface0,
         border = BorderStroke(1.dp, CatppuccinMocha.Surface2),
@@ -752,7 +847,13 @@ private fun LinkPickerPopup(
     onDrillIntoSections: (NoteId) -> Unit,
 ) {
     Surface(
-        modifier = Modifier.widthIn(min = 260.dp, max = 380.dp),
+        modifier = Modifier
+            .widthIn(min = 260.dp, max = 380.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
         shape = RoundedCornerShape(8.dp),
         color = CatppuccinMocha.Surface0,
         border = BorderStroke(1.dp, CatppuccinMocha.Surface2),

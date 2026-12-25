@@ -173,7 +173,7 @@ private fun QuickSearchModalContent(
     ) {
         Surface(
             modifier = Modifier
-                .widthIn(min = 360.dp, max = 620.dp)
+                .widthIn(max = 620.dp)
                 .fillMaxWidth()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -238,12 +238,7 @@ private fun SearchInputBar(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = "⌘",
-            color = CatppuccinMocha.Mauve,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
+        KeycapBadge(label = "Ctrl+K")
         Spacer(modifier = Modifier.width(10.dp))
         Box(modifier = Modifier.weight(1f)) {
             if (state.text.isEmpty()) {

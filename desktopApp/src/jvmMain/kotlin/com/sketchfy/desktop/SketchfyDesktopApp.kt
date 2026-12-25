@@ -211,7 +211,7 @@ private fun SketchfyDesktopShell(
                                 state = editorState,
                                 backlinks = state.backlinks,
                                 resolveLink = { noteId, sectionId ->
-                                    controller.resolveLink(noteId, sectionId)
+                                    controller.resolveLinkLabel(noteId, sectionId)
                                 },
                                 onAction = { controller.dispatchEditorAction(it) },
                                 onNavigateLink = { noteId, sectionId ->
@@ -274,8 +274,11 @@ private fun pickAndImportImage(
     parentFrame: Frame?,
     afterBlockId: BlockId?,
 ) {
-    val payload = DesktopClipboard.pickImageFile(parentFrame) ?: return
-    controller.importImagePayload(payload, afterBlockId = afterBlockId)
+    when (val result = DesktopClipboard.pickImageFile(parentFrame)) {
+        ImagePickResult.Cancelled -> Unit
+        is ImagePickResult.Invalid -> controller.showToast(result.reason)
+        is ImagePickResult.Selected -> controller.importImagePayload(result.payload, afterBlockId = afterBlockId)
+    }
 }
 
 @Composable
