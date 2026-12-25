@@ -52,6 +52,7 @@ import com.sketchfy.desktop.stylus.Win32PointerBridge
 import com.sketchfy.domain.model.BlockId
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.InkCanvasBlock
+import com.sketchfy.graph.BlobGraphScreen
 import com.sketchfy.ink.input.StylusInputSource
 import com.sketchfy.ink.ui.InkFocusOverlay
 import com.sketchfy.ink.ui.InkInteractionPolicy
@@ -217,7 +218,8 @@ private fun SketchfyDesktopShell(
 
     val isBlockedByModal = state.isQuickSearchOpen ||
         state.isHelpOpen ||
-        state.activeView == WorkspaceView.TRASH
+        state.activeView == WorkspaceView.TRASH ||
+        state.activeView == WorkspaceView.GRAPH
     LaunchedEffect(isBlockedByModal) {
         surfaceRegistry.setBlockedByModal(isBlockedByModal)
     }
@@ -247,7 +249,7 @@ private fun SketchfyDesktopShell(
                 onCreateNote = { controller.createNote(it) },
                 onReparent = { noteId, parentId -> controller.reparentNote(noteId, parentId) },
                 onTrashNote = { controller.trashNote(it) },
-                onOpenGraph = { controller.openGraphPlaceholder() },
+                onOpenGraph = { controller.openGraph() },
                 onOpenTrash = { controller.openTrash() },
                 onOpenHelp = { controller.openHelp() },
                 onSyncNow = { controller.syncNowPlaceholder() },
@@ -267,6 +269,16 @@ private fun SketchfyDesktopShell(
                             onRestore = { controller.restoreNote(it) },
                             onPurge = { controller.purgeNote(it) },
                             onClose = { controller.closeTrash() },
+                        )
+                    }
+
+                    WorkspaceView.GRAPH -> {
+                        BlobGraphScreen(
+                            activeNotes = state.activeNotes,
+                            rawEdges = state.activeLinkEdges,
+                            activeNoteId = state.editorState?.note?.id,
+                            onOpenNote = { controller.selectNote(it) },
+                            onClose = { controller.closeGraph() },
                         )
                     }
 

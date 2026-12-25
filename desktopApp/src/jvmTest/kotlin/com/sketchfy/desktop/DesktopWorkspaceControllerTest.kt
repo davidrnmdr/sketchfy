@@ -13,6 +13,7 @@ import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.PaperBackground
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.graph.RawNoteEdge
 import com.sketchfy.ui.editor.EditorAction
 import com.sketchfy.ui.editor.ImageImportService
 import java.awt.Color
@@ -468,6 +469,87 @@ class DesktopWorkspaceControllerTest {
             assertEquals(PaperBackground.RULED, reloadedInk.background)
         } finally {
             close2()
+        }
+    }
+
+    @Test
+    fun `openGraph loads active link edges preserving multi-section duplicates and switches view`() = withTempVault { vaultDir ->
+        var now = 90_000L
+        val (controller, close) = openController(vaultDir) { now += 10; now }
+        try {
+            // Create target note with two heading sections
+            controller.createNote(parentId = null)
+            val targetId = controller.state.value.editorState!!.note.id
+            controller.dispatchEditorAction(EditorAction.UpdateTitle("Linear Algebra"))
+            val targetFirstBlockId = controller.state.value.editorState!!.note.blocks.first().id
+            val sec1Id = BlockId.new()
+            val sec2Id = BlockId.new()
+            controller.dispatchEditorAction(
+                EditorAction.InsertBlockAfter(
+                    afterBlockId = targetFirstBlockId,
+                    block = HeadingBlock(id = sec1Id, level = 2, updatedAtEpochMs = now, text = "Vectors"),
+                ),
+            )
+            controller.dispatchEditorAction(
+                EditorAction.InsertBlockAfter(
+                    afterBlockId = sec1Id,
+                    block = HeadingBlock(id = sec2Id, level = 2, updatedAtEpochMs = now, text = "Eigenvalues"),
+                ),
+            )
+
+            // Create source note linking to both sections of target note (multi-section duplicate pair)
+            controller.createNote(parentId = null)
+            val sourceId = controller.state.value.editorState!!.note.id
+            controller.dispatchEditorAction(EditorAction.UpdateTitle("Physics Notes"))
+            val sourceBlockId = controller.state.value.editorState!!.note.blocks.first().id
+            controller.dispatchEditorAction(
+                EditorAction.UpdateBlockText(
+                    blockId = sourceBlockId,
+                    text = "See [[note:${targetId.value}#${sec1Id.value}]] and [[note:${targetId.value}#${sec2Id.value}]]",
+                ),
+            )
+
+            // Create and trash a note linking to target so we also confirm trashed edges are excluded
+            controller.createNote(parentId = null)
+            val trashedId = controller.state.value.editorState!!.note.id
+            controller.dispatchEditorAction(EditorAction.UpdateTitle("Trashed Linker"))
+            val trashedBlockId = controller.state.value.editorState!!.note.blocks.first().id
+            controller.dispatchEditorAction(
+                EditorAction.UpdateBlockText(
+                    blockId = trashedBlockId,
+                    text = "Old link [[note:${targetId.value}]]",
+                ),
+            )
+            controller.trashNote(trashedId)
+
+            controller.openHelp()
+            controller.openGraph()
+
+            val graphState = controller.state.value
+            assertEquals(WorkspaceView.GRAPH, graphState.activeView)
+            assertFalse(graphState.isHelpOpen)
+            assertFalse(graphState.isQuickSearchOpen)
+
+            val pairEdges = graphState.activeLinkEdges.filter {
+                it == RawNoteEdge(sourceId = sourceId, targetId = targetId)
+            }
+            assertEquals(2, pairEdges.size)
+            assertTrue(graphState.activeLinkEdges.none { it.sourceId == trashedId })
+
+            // closeGraph returns to EDITOR
+            controller.closeGraph()
+            assertEquals(WorkspaceView.EDITOR, controller.state.value.activeView)
+
+            // Re-open Graph and selectNote returns to EDITOR focused on that note
+            controller.openGraph()
+            assertEquals(WorkspaceView.GRAPH, controller.state.value.activeView)
+
+            controller.selectNote(targetId)
+            val afterSelect = controller.state.value
+            assertEquals(WorkspaceView.EDITOR, afterSelect.activeView)
+            assertEquals(targetId, afterSelect.editorState?.note?.id)
+        } finally {
+            close()
         }
     }
 }

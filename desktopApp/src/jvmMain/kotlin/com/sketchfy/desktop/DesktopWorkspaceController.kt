@@ -13,6 +13,7 @@ import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.graph.RawNoteEdge
 import com.sketchfy.ui.editor.BlockEditorReducer
 import com.sketchfy.ui.editor.BlockEditorState
 import com.sketchfy.ui.editor.EditorAction
@@ -25,11 +26,13 @@ import kotlinx.coroutines.flow.update
 enum class WorkspaceView {
     EDITOR,
     TRASH,
+    GRAPH,
 }
 
 data class DesktopWorkspaceState(
     val activeNotes: List<Note> = emptyList(),
     val trashedNotes: List<Note> = emptyList(),
+    val activeLinkEdges: List<RawNoteEdge> = emptyList(),
     val expandedNoteIds: Set<NoteId> = emptySet(),
     val editorState: BlockEditorState? = null,
     val backlinks: List<BacklinkRecord> = emptyList(),
@@ -241,6 +244,7 @@ class DesktopWorkspaceController(
         repository.softDeleteSubtree(noteId)
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
+        val activeLinkEdges = loadActiveLinkEdges()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
@@ -262,6 +266,7 @@ class DesktopWorkspaceController(
             current.copy(
                 activeNotes = activeNotes,
                 trashedNotes = trashedNotes,
+                activeLinkEdges = activeLinkEdges,
                 editorState = nextEditor,
                 backlinks = if (nextNote == null) emptyList() else current.backlinks,
             )
@@ -273,6 +278,7 @@ class DesktopWorkspaceController(
         repository.restoreSubtree(noteId)
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
+        val activeLinkEdges = loadActiveLinkEdges()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
@@ -289,6 +295,7 @@ class DesktopWorkspaceController(
             current.copy(
                 activeNotes = activeNotes,
                 trashedNotes = trashedNotes,
+                activeLinkEdges = activeLinkEdges,
                 editorState = nextEditor,
                 backlinks = if (nextEditor == null) emptyList() else current.backlinks,
             )
@@ -300,10 +307,12 @@ class DesktopWorkspaceController(
         repository.purgeNote(noteId)
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
+        val activeLinkEdges = loadActiveLinkEdges()
         _state.update { current ->
             current.copy(
                 activeNotes = activeNotes,
                 trashedNotes = trashedNotes,
+                activeLinkEdges = activeLinkEdges,
             )
         }
     }
@@ -363,8 +372,22 @@ class DesktopWorkspaceController(
         _state.update { it.copy(isHelpOpen = false) }
     }
 
-    fun openGraphPlaceholder() {
-        showToast("Graph View arrives in Plan 4")
+    fun openGraph() {
+        val activeNotes = repository.listActiveNotes()
+        val activeLinkEdges = loadActiveLinkEdges()
+        _state.update { current ->
+            current.copy(
+                activeNotes = activeNotes,
+                activeLinkEdges = activeLinkEdges,
+                activeView = WorkspaceView.GRAPH,
+                isQuickSearchOpen = false,
+                isHelpOpen = false,
+            )
+        }
+    }
+
+    fun closeGraph() {
+        _state.update { it.copy(activeView = WorkspaceView.EDITOR) }
     }
 
     fun syncNowPlaceholder() {
@@ -450,9 +473,11 @@ class DesktopWorkspaceController(
 
         val initialNote = activeNotes.firstOrNull()
         val backlinks = initialNote?.let { repository.getBacklinks(it.id) }.orEmpty()
+        val activeLinkEdges = loadActiveLinkEdges()
         _state.value = DesktopWorkspaceState(
             activeNotes = activeNotes,
             trashedNotes = trashedNotes,
+            activeLinkEdges = activeLinkEdges,
             editorState = initialNote?.let {
                 BlockEditorState(
                     note = it,
@@ -462,6 +487,11 @@ class DesktopWorkspaceController(
             backlinks = backlinks,
         )
     }
+
+    private fun loadActiveLinkEdges(): List<RawNoteEdge> =
+        repository.listActiveLinkEdges().map { (sourceId, targetId) ->
+            RawNoteEdge(sourceId = sourceId, targetId = targetId)
+        }
 
     private fun createWelcomeNote(): Note {
         val now = clock()
