@@ -182,7 +182,7 @@ git commit -m "feat: add Ktor Google Drive v3 client, Windows PKCE OAuth, and se
 
 Assert exporting a nested Note tree with LaTeX, a Code Block, a `[[Note#Section]]` Link, and an Ink Canvas produces:
 - Valid `.md` files with resolved `[[Target Title#Heading]]` links and `![](ink/<canvasId>.svg)` embeds.
-- A valid `<svg ...>` file with `#14161A` dark background and `<path>` elements ordered Highlighters-before-Pens.
+- A valid `<svg ...>` file with Catppuccin Mocha `Mantle` (`#181825`) paper background and `<path>` elements ordered Highlighters-before-Pens.
 - Trashed notes are excluded.
 
 - [ ] **Step 2: Run test to verify it fails**

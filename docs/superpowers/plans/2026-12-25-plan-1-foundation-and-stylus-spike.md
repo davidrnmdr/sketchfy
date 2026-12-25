@@ -14,7 +14,7 @@
 
 - Target platforms: **Windows 10/11 (x64)** desktop and **Android 8.0+ (API 26+)** APK only.
 - Excluded stacks: **No TypeScript/React, no Flutter/Dart, no Electron.**
-- Theme: **Dark Mode only** across UI chrome and **Ink Canvas** paper (default crisp off-white ink `#F1F5F9` on charcoal paper `#14161A`).
+- Theme: **Catppuccin Mocha** (Dark Mode only) across UI chrome (`Base` `#1e1e2e`, `Mantle` `#181825`, `Crust` `#11111b`, `Text` `#cdd6f4`) and **Ink Canvas** paper (`Mantle` `#181825` paper, `Surface 0` `#313244` grid, default `Text` `#cdd6f4` ink).
 - Stylus hardware target: **Zinnia Momentum MT100** (233 PPS report rate, `WM_POINTER` / `GetPointerPenInfoHistory` `0..1024` OS pressure normalized to `0.0f..1.0f`, `PEN_FLAG_BARREL` + `PEN_FLAG_ERASER`, **0% smoothing** default).
 - Use canonical vocabulary from `GLOSSARY.md`: `Note`, `Block`, `Section`, `Code Block`, `Image Block`, `Ink Canvas`, `Stroke`, `Link`, `Backlink`, `Graph`, `Blob`.
 - Plain constructor injection only (no DI frameworks); no speculative abstractions (`ponytail` / YAGNI).
@@ -268,11 +268,11 @@ git commit -m "feat: add Win32 WM_POINTER Java 25 FFM stylus bridge and packet d
 
 **Interfaces:**
 - Consumes: `Win32PointerBridge`, `StylusSample`, `StrokePoint` from Tasks 1 & 4.
-- Produces: Runnable verification window (`.\gradlew.bat :desktopApp:runStylusSpike`) measuring live packet rate (PPS), pressure (`0.000..1.000`), barrel/eraser state, and 0%-smoothed pressure-sensitive Skia rendering on `#14161A` dark paper.
+- Produces: Runnable verification window (`.\gradlew.bat :desktopApp:runStylusSpike`) measuring live packet rate (PPS), pressure (`0.000..1.000`), barrel/eraser state, and 0%-smoothed pressure-sensitive Skia rendering on Catppuccin Mocha `Mantle` (`#181825`) paper with `Text` (`#cdd6f4`) ink.
 
 - [ ] **Step 1: Implement `StylusSpikeApp.kt`**
 
-Compose Desktop window in Dark Mode (`#14161A` grid canvas, `#F1F5F9` ink):
+Compose Desktop window in Catppuccin Mocha (`#181825` grid canvas, `#313244` grid lines, `#cdd6f4` ink):
 - Attaches `Win32PointerBridge` to the `ComposeWindow` on startup, detaches on close.
 - Draws live pressure-scaled capsules directly on Skia `Canvas` with **0% smoothing** (raw points).
 - Displays compact HUD overlay: `PPS: <live>`, `Pressure: <0.000>`, `Barrel: ON/OFF`, `Eraser: ON/OFF`, `Clear` button.

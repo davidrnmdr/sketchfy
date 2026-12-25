@@ -12,8 +12,8 @@
 
 ## Global Constraints
 
-- **Dark paper only:** Canonical dark charcoal canvas (`#14161A`), low-contrast paper guides (`#252A34` blank/ruled/grid/dot), literal `colorArgb` strokes (default off-white `#F1F5F9` + vivid study presets: cyan `#38BDF8`, amber `#FBBF24`, coral `#FB7185`, emerald `#34D399`).
-- **Highlighter on dark paper:** Rendered in an under-ink pass **behind** pen strokes with translucent dark-compatible alpha (`alpha = 0.32f`, `BlendMode.SrcOver`—never `Multiply`).
+- **Catppuccin Mocha dark paper only:** Canonical `Mantle` (`#181825`) paper, `Surface 0` (`#313244`) ruled/grid/dot guides, literal `colorArgb` strokes using Catppuccin Mocha pen presets: default `Text` (`#cdd6f4`), `Sky` (`#89dceb`), `Mauve` (`#cba6f7`), `Peach` (`#fab387`), `Green` (`#a6e3a1`), `Red` (`#f38ba8`), `Yellow` (`#f9e2af`).
+- **Highlighter on dark paper:** Rendered in an under-ink pass **behind** pen strokes with translucent dark-compatible alpha (`alpha = 0.32f`, `BlendMode.SrcOver`—never `Multiply`), using Catppuccin Mocha presets: `Yellow` (`#f9e2af`), `Pink` (`#f5c2e7`), `Teal` (`#94e2d5`), `Peach` (`#fab387`).
 - **0% smoothing default:** Raw coalesced points rendered with pressure-mapped variable width; optional smoothing slider (`0.0f..1.0f`) defaulted to `0.0f`.
 - **Fixed logical width (`1000f` A4-proportion):** Inline inside a **Note** shows full vertical height fit-to-width (mouse wheel scrolls the **Note**); Focus/Expand mode opens full-pane zoom & pan.
 - **Design patterns used only where earned:** `InkTool` (Strategy) + `InkCommand` (Command for Undo/Redo).
@@ -249,7 +249,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `InkCanvasRenderer.kt`**
 
-Render `#14161A` dark paper + `#252A34` background pattern (blank, ruled, square grid, dot grid) + optional faint A4 page-break dashes every `1414f` logical units. Cache completed strokes into `ImageBitmap` vertical bands (`512f` logical height each); draw Highlighters with `alpha = 0.32f` (`BlendMode.SrcOver`) before Pen strokes; draw pressure-mapped variable-width segments/capsules (and circles for 1-point dots); draw active stroke directly on top.
+Render Catppuccin Mocha `Mantle` (`#181825`) paper + `Surface 0` (`#313244`) background pattern (blank, ruled, square grid, dot grid) + optional faint `Surface 1` (`#45475a`) A4 page-break dashes every `1414f` logical units. Cache completed strokes into `ImageBitmap` vertical bands (`512f` logical height each); draw Highlighters with `alpha = 0.32f` (`BlendMode.SrcOver`) before Pen strokes; draw pressure-mapped variable-width segments/capsules (and circles for 1-point dots); draw active stroke directly on top.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -281,7 +281,7 @@ git commit -m "feat: add dark-paper Skia InkCanvasRenderer with vertical band ti
 
 - [ ] **Step 1: Implement `InkCanvasComposable.kt` and `InkFocusOverlay.kt`**
 
-- **Inline mode:** Fixed logical width `1000f` scaled to fit the editor column width; full vertical height rendered inline so mouse-wheel scrolling always scrolls the **Note**. Compact top toolbar (Windows only; hidden when `readOnly = true`) with Pen/Highlighter/Stroke Eraser/Area Eraser/Lasso/Vertical Space buttons, 5 dark-paper color presets, 3 thickness presets, smoothing slider (0% default), paper selector, Undo/Redo, `+ Add space`, and `Expand` button.
+- **Inline mode:** Fixed logical width `1000f` scaled to fit the editor column width; full vertical height rendered inline so mouse-wheel scrolling always scrolls the **Note**. Compact top toolbar (Windows only; hidden when `readOnly = true`) with Pen/Highlighter/Stroke Eraser/Area Eraser/Lasso/Vertical Space buttons, 7 Catppuccin Mocha pen presets (4 highlighter presets), 3 thickness presets, smoothing slider (0% default), paper selector, Undo/Redo, `+ Add space`, and `Expand` button.
 - **Focus mode (`InkFocusOverlay`):** Full-pane dark canvas with unrestricted zoom (`0.5x..4.0x`) and pan (`Ctrl+scroll`/wheel/barrel-pan on Windows; pinch-to-zoom & drag pan on Android when `readOnly = true`).
 - Register exact window-relative bounds via `onGloballyPositioned` so `Win32PointerBridge` maps screen pixels directly to canvas logical coordinates for whichever **Ink Canvas** (inline or focused) is under the stylus.
 

@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **Dark Mode only** (`#0F1115` app background, `#171A21` sidebar/surfaces, `#242936` borders, `#F1F5F9` primary text, `#94A3B8` secondary text, `#60A5FA` link accent).
+- **Catppuccin Mocha (Dark Mode only):** `Base` `#1e1e2e` (editor background), `Mantle` `#181825` (sidebar & ink paper), `Crust` `#11111b` (code block background), `Surface 0/1/2` `#313244`/`#45475a`/`#585b70` (elevated surfaces & borders), `Text` `#cdd6f4` (primary text), `Subtext 1/0` `#bac2de`/`#a6adc8` (secondary text), `Overlay 0` `#6c7086` (muted/placeholders), `Mauve` `#cba6f7` / `Lavender` `#b4befe` (brand/focus accent), `Blue` `#89b4fa` (links), `Red` `#f38ba8` (errors/trash), `Green` `#a6e3a1` (success), `Peach` `#fab387` / `Yellow` `#f9e2af` (warnings/code highlights). Define the full 26-color `CatppuccinMocha` palette object in `SketchfyTheme.kt`.
 - **Block-level edit/render toggle:** Focused `text`/`heading` block uses native Compose `BasicTextField`; unfocused block renders styled typography, native Skia LaTeX, and clickable `[[Link]]` chips.
 - **Zero memorization required:** Every Markdown/slash action is also reachable via right-click context menu, `+` block margin button, `/` menu, and documented in the persistent `?` Shortcuts & Commands panel.
 - Canonical terms only (`Note`, `Block`, `Section`, `Code Block`, `Image Block`, `Ink Canvas`, `Link`, `Backlink`, `Trash`).

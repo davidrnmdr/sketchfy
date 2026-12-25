@@ -57,7 +57,9 @@ Study **Notes** sync seamlessly between a **Windows** desktop PC (where math han
 
 - **Target platforms:** Windows 10/11 (x64) desktop app and standalone sideloaded Android APK (Android 8.0+ / API 26+). No other platforms.
 - **Stylus hardware benchmark:** Zinnia Momentum MT100 (5080 LPI, 8192 hardware pressure levels, 233 PPS report rate), captured via Windows Ink `WM_POINTER` / `GetPointerPenInfoHistory` (full 233 PPS, `0..1024` OS pressure resolution, barrel + eraser flags; Wintab fallback only if the M0 spike reveals a driver issue).
-- **Theme:** Dark Mode only (dark UI chrome + dark **Ink Canvas** paper).
+- **Theme:** **Catppuccin Mocha** (Dark Mode only — dark UI chrome + dark **Ink Canvas** paper).
+  - Surfaces: `Base` `#1e1e2e` (editor), `Mantle` `#181825` (sidebar & **Ink Canvas** paper), `Crust` `#11111b` (**Graph** backdrop & **Code Block** bg), `Surface 0/1/2` `#313244` / `#45475a` / `#585b70` (cards, borders, paper grid/ruled/dot guides).
+  - Text & accents: `Text` `#cdd6f4` (primary text & default pen ink), `Subtext 1/0` `#bac2de` / `#a6adc8`, `Overlay 2/1/0` `#9399b2` / `#7f849c` / `#6c7086`, `Mauve` `#cba6f7`, `Lavender` `#b4befe`, `Blue` `#89b4fa` (links), `Sapphire` `#74c7ec`, `Sky` `#89dceb`, `Teal` `#94e2d5`, `Green` `#a6e3a1`, `Yellow` `#f9e2af`, `Peach` `#fab387`, `Maroon` `#eba0ac`, `Red` `#f38ba8`, `Pink` `#f5c2e7`, `Flamingo` `#f2cdcd`, `Rosewater` `#f5e0dc`.
 - **Tech stack exclusions:** No TypeScript/React, no Flutter/Dart, no Electron.
 - **Cost & hosting:** \$0/month, no custom backend server. Uses personal Google Drive (15 GB free tier) via Google Drive REST API v3.
 - **OAuth onboarding:** Requires a one-time personal Google Cloud Console OAuth setup; we will provide a step-by-step guided setup walkthrough during implementation.
@@ -211,5 +213,5 @@ Every entity uses a client-generated UUIDv4 (or UUIDv7) so offline creation on b
 - **Win32 stylus bridge implementation detail:** Choosing JNA vs. Java FFM vs. a tiny Rust JNI/FFM DLL for the `WM_POINTER` / `GetPointerPenInfoHistory` hook—whichever cleanly delivers full 233 PPS + `0..1024` pressure + barrel/eraser flags with minimal latency. **Recommended first step:** a quick throwaway stylus spike tested directly on the user's Zinnia Momentum MT100 before building the full app.
 - **Organic Blob contour algorithm:** Choosing the exact math for smooth nested **Blob** hulls (e.g., hierarchical packing/force layout + padded Chaikin/Catmull-Rom spline contours or metaball iso-contours), provided child nodes sit comfortably inside their parent **Blob**, sibling **Blobs** never overlap, and hit-testing + collapse/expand feel crisp.
 - **Compact Stroke serialization format:** Choosing exact flat-array / quantized-int JSON (+ optional gzip) encoding for **Stroke** points to keep Google Drive files small and fast to parse.
-- **Visual design polish:** Dark-mode study color palette (charcoal/slate surfaces, crisp default ink & vivid dark-paper pen presets), typography, icon set, and spacing tokens.
+- **Visual design polish:** Typography, icon set, and spacing tokens built strictly on the **Catppuccin Mocha** palette pinned in Section 3.
 - **Implementation milestone order & Google Cloud OAuth walkthrough:** Breaking delivery into vertical slices (e.g., M0 Stylus Spike -> M1 Core Notes & Editor -> M2 Ink Canvas -> M3 Links, Search & Blob Graph -> M4 Google Drive Sync -> M5 Android Companion APK & polish) and guiding the user through the one-time Google Cloud Console OAuth setup.

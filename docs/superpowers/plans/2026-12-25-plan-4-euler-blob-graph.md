@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **Dark Mode only:** Deep slate graph backdrop (`#0B0D11`), depth-tinted translucent organic **Blobs** (distinct cool hues by depth level, crisp border + readable title badge), subtle curved **Link** edges brightening on hover/selection.
+- **Catppuccin Mocha (Dark Mode only):** `Crust` (`#11111b`) graph backdrop, depth-tinted translucent organic **Blobs** cycling Catppuccin Mocha accents (`Mauve` `#cba6f7`, `Blue` `#89b4fa`, `Teal` `#94e2d5`, `Peach` `#fab387`, `Pink` `#f5c2e7`, `Green` `#a6e3a1`) with crisp borders and `Text` (`#cdd6f4`) title badges, and `Overlay 1` (`#7f849c`) curved **Link** edges brightening to `Lavender` (`#b4befe`) / `Blue` (`#89b4fa`) on hover/selection.
 - **Strict Euler hierarchy (v1):** **Blobs** reflect the single-parent **Note** tree (no partial Venn overlaps).
 - **Trashed Notes excluded:** Notes with `deletedAtEpochMs != null` never appear in the **Graph**.
 - Canonical terms only (`Graph`, `Blob`, `Note`, `Link`).
