@@ -39,6 +39,7 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
@@ -56,6 +57,10 @@ object WindowsDpapi {
 
     private val CB_DATA_OFFSET: Long = DATA_BLOB_LAYOUT.byteOffset(groupElement("cbData"))
     private val PB_DATA_OFFSET: Long = DATA_BLOB_LAYOUT.byteOffset(groupElement("pbData"))
+
+    private val CAPTURE_STATE_LAYOUT: StructLayout = Linker.Option.captureStateLayout()
+    private val GET_LAST_ERROR_OFFSET: Long = CAPTURE_STATE_LAYOUT.byteOffset(groupElement("GetLastError"))
+    private val CAPTURE_GET_LAST_ERROR: Linker.Option = Linker.Option.captureCallState("GetLastError")
 
     private val linker: Linker = Linker.nativeLinker()
     private val globalArena: Arena = Arena.global()
@@ -76,6 +81,7 @@ object WindowsDpapi {
                 ValueLayout.JAVA_INT, // DWORD dwFlags
                 ValueLayout.ADDRESS,  // DATA_BLOB *pDataOut
             ),
+            CAPTURE_GET_LAST_ERROR,
         )
     }
 
@@ -93,6 +99,7 @@ object WindowsDpapi {
                 ValueLayout.JAVA_INT, // DWORD dwFlags
                 ValueLayout.ADDRESS,  // DATA_BLOB *pDataOut
             ),
+            CAPTURE_GET_LAST_ERROR,
         )
     }
 
@@ -104,23 +111,17 @@ object WindowsDpapi {
         )
     }
 
-    private val getLastErrorHandle: MethodHandle by lazy {
-        downcall(
-            kernel32,
-            "GetLastError",
-            FunctionDescriptor.of(ValueLayout.JAVA_INT),
-        )
-    }
-
     fun isSupported(): Boolean =
         System.getProperty("os.name").orEmpty().lowercase().contains("win")
 
     fun protect(plaintext: ByteArray): ByteArray {
         requireWindows()
         return Arena.ofConfined().use { arena ->
+            val capturedState = arena.allocate(CAPTURE_STATE_LAYOUT)
             val inputBlob = allocateInputBlob(arena, plaintext)
             val outputBlob = arena.allocate(DATA_BLOB_LAYOUT)
             val ok = cryptProtectDataHandle.invoke(
+                capturedState,
                 inputBlob,
                 MemorySegment.NULL,
                 MemorySegment.NULL,
@@ -130,7 +131,7 @@ object WindowsDpapi {
                 outputBlob,
             ) as Int
             if (ok == 0) {
-                val err = getLastErrorHandle.invoke() as Int
+                val err = capturedState.get(ValueLayout.JAVA_INT, GET_LAST_ERROR_OFFSET)
                 throw IllegalStateException("Windows DPAPI CryptProtectData failed (Win32 error $err)")
             }
             extractAndFreeOutputBlob(outputBlob)
@@ -140,9 +141,11 @@ object WindowsDpapi {
     fun unprotect(ciphertext: ByteArray): ByteArray {
         requireWindows()
         return Arena.ofConfined().use { arena ->
+            val capturedState = arena.allocate(CAPTURE_STATE_LAYOUT)
             val inputBlob = allocateInputBlob(arena, ciphertext)
             val outputBlob = arena.allocate(DATA_BLOB_LAYOUT)
             val ok = cryptUnprotectDataHandle.invoke(
+                capturedState,
                 inputBlob,
                 MemorySegment.NULL,
                 MemorySegment.NULL,
@@ -152,7 +155,7 @@ object WindowsDpapi {
                 outputBlob,
             ) as Int
             if (ok == 0) {
-                val err = getLastErrorHandle.invoke() as Int
+                val err = capturedState.get(ValueLayout.JAVA_INT, GET_LAST_ERROR_OFFSET)
                 throw IllegalStateException("Windows DPAPI CryptUnprotectData failed (Win32 error $err)")
             }
             extractAndFreeOutputBlob(outputBlob)
@@ -192,9 +195,14 @@ object WindowsDpapi {
         }
     }
 
-    private fun downcall(lookup: SymbolLookup, name: String, descriptor: FunctionDescriptor): MethodHandle {
+    private fun downcall(
+        lookup: SymbolLookup,
+        name: String,
+        descriptor: FunctionDescriptor,
+        vararg options: Linker.Option,
+    ): MethodHandle {
         val symbol = lookup.find(name).orElseThrow { UnsatisfiedLinkError("Missing Win32 symbol: $name") }
-        return linker.downcallHandle(symbol, descriptor)
+        return linker.downcallHandle(symbol, descriptor, *options)
     }
 }
 
@@ -270,6 +278,7 @@ class DesktopOAuthHelper(
     private val closeHttpOnComplete: Boolean = false,
     private val openBrowser: (URI) -> Unit = ::openSystemBrowser,
     private val timeoutMs: Long = DEFAULT_AUTH_TIMEOUT_MS,
+    private val serverFactory: (InetSocketAddress) -> HttpServer = { addr -> HttpServer.create(addr, 0) },
 ) {
     constructor(clientConfig: GoogleOAuthConfig) : this(
         clientConfig = clientConfig,
@@ -278,33 +287,38 @@ class DesktopOAuthHelper(
     )
 
     suspend fun signInWithBrowser(): Result<OAuthTokens> {
-        if (clientConfig.clientId.isBlank()) {
-            return Result.failure(IllegalArgumentException("Google OAuth Client ID is required"))
-        }
-
-        val codeVerifier = PkceGenerator.generateCodeVerifier()
-        val codeChallenge = PkceGenerator.computeS256Challenge(codeVerifier)
-        val expectedState = PkceGenerator.generateState()
-        val callbackResult = CompletableDeferred<Result<String>>()
-
-        val executor = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "sketchfy-oauth-callback").apply { isDaemon = true }
-        }
-        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
-        server.executor = executor
+        var server: HttpServer? = null
+        var executor: ExecutorService? = null
 
         return try {
-            val port = server.address.port
+            if (clientConfig.clientId.isBlank()) {
+                return Result.failure(IllegalArgumentException("Google OAuth Client ID is required"))
+            }
+
+            val codeVerifier = PkceGenerator.generateCodeVerifier()
+            val codeChallenge = PkceGenerator.computeS256Challenge(codeVerifier)
+            val expectedState = PkceGenerator.generateState()
+            val callbackResult = CompletableDeferred<Result<String>>()
+
+            val createdServer = serverFactory(InetSocketAddress(IPV4_LOOPBACK, 0))
+            server = createdServer
+            val createdExecutor = Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "sketchfy-oauth-callback").apply { isDaemon = true }
+            }
+            executor = createdExecutor
+            createdServer.executor = createdExecutor
+
+            val port = createdServer.address.port
             val redirectUri = "http://127.0.0.1:$port$CALLBACK_PATH"
 
-            server.createContext(CALLBACK_PATH) { exchange ->
+            createdServer.createContext(CALLBACK_PATH) { exchange ->
                 handleCallbackExchange(
                     exchange = exchange,
                     expectedState = expectedState,
                     callbackResult = callbackResult,
                 )
             }
-            server.start()
+            createdServer.start()
 
             val authUrl = GoogleOAuthUrlBuilder.buildAuthorizationUrl(
                 clientId = clientConfig.clientId,
@@ -336,11 +350,14 @@ class DesktopOAuthHelper(
             Result.failure(e)
         } finally {
             try {
-                server.stop(0)
+                server?.stop(0)
             } finally {
-                executor.shutdownNow()
-                if (closeHttpOnComplete) {
-                    http.close()
+                try {
+                    executor?.shutdownNow()
+                } finally {
+                    if (closeHttpOnComplete) {
+                        http.close()
+                    }
                 }
             }
         }
@@ -472,6 +489,7 @@ class DesktopOAuthHelper(
     companion object {
         private const val CALLBACK_PATH = "/callback"
         private const val DEFAULT_AUTH_TIMEOUT_MS = 300_000L
+        private val IPV4_LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 
         internal fun parseQueryParams(rawQuery: String?): Map<String, String> {
             if (rawQuery.isNullOrBlank()) return emptyMap()

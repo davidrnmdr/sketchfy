@@ -188,7 +188,7 @@ private fun SyncSettingsModalContent(
 
                         Spacer(modifier = Modifier.weight(1f))
 
-                        if (syncState.isSignedIn) {
+                        if (!shouldShowSignInAction(syncState)) {
                             ModalActionButton(
                                 label = if (syncState.status == SyncStatusKind.SYNCING) "Syncing…" else "Sync Now",
                                 accentColor = CatppuccinMocha.Blue,
@@ -458,6 +458,9 @@ private fun ModalActionButton(
         )
     }
 }
+
+internal fun shouldShowSignInAction(syncState: DesktopSyncState): Boolean =
+    !syncState.isSignedIn || syncState.status == SyncStatusKind.AUTH_REQUIRED
 
 internal fun syncStatusBadgeLabel(syncState: DesktopSyncState): String = when (syncState.status) {
     SyncStatusKind.SIGNED_OUT -> "Offline"

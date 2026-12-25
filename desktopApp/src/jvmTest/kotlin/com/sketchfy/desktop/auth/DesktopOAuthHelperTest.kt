@@ -2,6 +2,7 @@ package com.sketchfy.desktop.auth
 
 import com.sketchfy.sync.GoogleOAuthConfig
 import com.sketchfy.sync.OAuthTokens
+import com.sun.net.httpserver.HttpServer
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -11,8 +12,12 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
 import io.ktor.http.headersOf
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -65,9 +70,12 @@ class DesktopOAuthHelperTest {
 
         assertContentEquals(ByteArray(0), WindowsDpapi.unprotect(WindowsDpapi.protect(ByteArray(0))))
 
-        assertFailsWith<IllegalStateException> {
+        val dpapiError = assertFailsWith<IllegalStateException> {
             WindowsDpapi.unprotect("corrupted-not-dpapi".toByteArray(StandardCharsets.UTF_8))
         }
+        val errMsg = assertNotNull(dpapiError.message)
+        assertTrue(errMsg.contains("Win32 error "), "Expected Win32 error code in message: $errMsg")
+        assertFalse(errMsg.contains("Win32 error 0)"), "captureCallState(GetLastError) must capture non-zero Win32 error: $errMsg")
     }
 
     @Test
@@ -204,6 +212,80 @@ class DesktopOAuthHelperTest {
         assertTrue(result.exceptionOrNull() is SecurityException)
         assertEquals(400, callbackHttpStatus)
         assertEquals(0, tokenCalls.get())
+        }
+    }
+
+    @Test
+    fun `signInWithBrowser binds explicitly to IPv4 127_0_0_1 loopback address`() {
+        runBlocking {
+            var boundAddress: InetSocketAddress? = null
+            val mockEngine = MockEngine { _ ->
+                respond(
+                    content = """{"access_token":"acc","refresh_token":"ref","expires_in":3600}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            }
+            val helper = DesktopOAuthHelper(
+                clientConfig = GoogleOAuthConfig(clientId = "desktop-cid"),
+                http = HttpClient(mockEngine),
+                openBrowser = { uri ->
+                    val parsed = Url(uri.toString())
+                    val redirectUri = parsed.parameters["redirect_uri"]!!
+                    val state = parsed.parameters["state"]!!
+                    thread(isDaemon = true) {
+                        val conn = URI.create("$redirectUri?code=ok&state=$state")
+                            .toURL()
+                            .openConnection() as HttpURLConnection
+                        conn.responseCode
+                        conn.inputStream.close()
+                        conn.disconnect()
+                    }
+                },
+                timeoutMs = 10_000L,
+                serverFactory = { addr ->
+                    boundAddress = addr
+                    HttpServer.create(addr, 0)
+                },
+            )
+
+            val result = helper.signInWithBrowser()
+            assertTrue(result.isSuccess)
+            val addr = assertNotNull(boundAddress)
+            assertTrue(addr.address is Inet4Address, "Loopback bind must be IPv4, got ${addr.address}")
+            assertEquals("127.0.0.1", addr.address.hostAddress)
+        }
+    }
+
+    @Test
+    fun `signInWithBrowser catches server bind IOException and closes owned HttpClient on all failure paths`() {
+        runBlocking {
+            val httpForBindFailure = HttpClient(MockEngine { _ -> respond("", HttpStatusCode.OK) })
+            val bindFailHelper = DesktopOAuthHelper(
+                clientConfig = GoogleOAuthConfig(clientId = "desktop-cid"),
+                http = httpForBindFailure,
+                closeHttpOnComplete = true,
+                openBrowser = { error("browser must not open when bind fails") },
+                serverFactory = { throw IOException("simulated port bind failure") },
+            )
+
+            val bindResult = bindFailHelper.signInWithBrowser()
+            assertTrue(bindResult.isFailure)
+            assertTrue(bindResult.exceptionOrNull() is IOException)
+            assertFalse(httpForBindFailure.isActive, "Owned HttpClient must be closed when HttpServer.create throws")
+
+            val httpForBlankClient = HttpClient(MockEngine { _ -> respond("", HttpStatusCode.OK) })
+            val blankClientHelper = DesktopOAuthHelper(
+                clientConfig = GoogleOAuthConfig(clientId = "   "),
+                http = httpForBlankClient,
+                closeHttpOnComplete = true,
+                openBrowser = { error("browser must not open when clientId is blank") },
+            )
+
+            val blankResult = blankClientHelper.signInWithBrowser()
+            assertTrue(blankResult.isFailure)
+            assertTrue(blankResult.exceptionOrNull() is IllegalArgumentException)
+            assertFalse(httpForBlankClient.isActive, "Owned HttpClient must be closed on blank clientId early return")
         }
     }
 }

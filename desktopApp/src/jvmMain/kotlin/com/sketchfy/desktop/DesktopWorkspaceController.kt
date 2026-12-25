@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 
 private const val DEFAULT_SYNC_DEBOUNCE_MS = 4_000L
 
@@ -114,8 +115,12 @@ class DesktopWorkspaceController(
         SupervisorJob() + (syncDependencies?.ioDispatcher ?: Dispatchers.IO),
     )
     private val syncMutex = Mutex()
-    private val debounceLock = Any()
+    private val syncJobLock = Any()
+    private val authLock = Any()
+    private val authGeneration = AtomicLong(0L)
     private var debounceJob: Job? = null
+    private var activeSyncJob: Job? = null
+    private var activeSignInJob: Job? = null
 
     init {
         loadInitialWorkspace()
@@ -545,6 +550,7 @@ class DesktopWorkspaceController(
             return null
         }
 
+        val signInGen = authGeneration.get()
         _state.update { current ->
             current.copy(
                 syncState = current.syncState.copy(
@@ -555,57 +561,76 @@ class DesktopWorkspaceController(
             )
         }
 
-        return syncScope.launch {
+        val job = syncScope.launch {
             val result = deps.signInWithBrowser(config)
+            var shouldRunInitialSync = false
+            var syncGenForInitial = signInGen
             result.fold(
                 onSuccess = { tokens ->
-                    deps.tokenStore.save(tokens)
-                    _state.update { current ->
-                        current.copy(
-                            syncState = current.syncState.copy(
-                                isSigningIn = false,
-                                isSignedIn = true,
-                                isConfigured = true,
-                                status = SyncStatusKind.IDLE,
-                                statusMessage = "Signed in. Starting sync…",
-                            ),
-                        )
+                    synchronized(authLock) {
+                        if (authGeneration.get() != signInGen) return@synchronized
+                        deps.tokenStore.save(tokens)
+                        syncGenForInitial = authGeneration.get()
+                        shouldRunInitialSync = true
+                        _state.update { current ->
+                            current.copy(
+                                syncState = current.syncState.copy(
+                                    isSigningIn = false,
+                                    isSignedIn = true,
+                                    isConfigured = true,
+                                    status = SyncStatusKind.IDLE,
+                                    statusMessage = "Signed in. Starting sync…",
+                                ),
+                            )
+                        }
                     }
-                    syncMutex.withLock {
-                        runSyncLocked(isBackground = false)
+                    if (shouldRunInitialSync) {
+                        syncMutex.withLock {
+                            runSyncLocked(isBackground = false, expectedAuthGeneration = syncGenForInitial)
+                        }
                     }
                 },
                 onFailure = { error ->
-                    _state.update { current ->
-                        current.copy(
-                            syncState = current.syncState.copy(
-                                isSigningIn = false,
-                                status = SyncStatusKind.ERROR,
-                                statusMessage = error.message ?: "Google sign-in failed",
-                            ),
-                        )
+                    synchronized(authLock) {
+                        if (authGeneration.get() != signInGen) return@synchronized
+                        _state.update { current ->
+                            current.copy(
+                                syncState = current.syncState.copy(
+                                    isSigningIn = false,
+                                    status = SyncStatusKind.ERROR,
+                                    statusMessage = error.message ?: "Google sign-in failed",
+                                ),
+                            )
+                        }
                     }
                 },
             )
         }
+        synchronized(syncJobLock) {
+            activeSignInJob = job
+        }
+        return job
     }
 
     fun signOut() {
         val deps = syncDependencies ?: return
-        cancelPendingDebouncedSync()
-        deps.tokenStore.clear()
+        cancelPendingAndActiveSyncJobs()
         val config = deps.loadOAuthConfig()
-        _state.update { current ->
-            current.copy(
-                syncState = current.syncState.copy(
-                    isSignedIn = false,
-                    isSigningIn = false,
-                    isConfigured = config != null,
-                    status = SyncStatusKind.SIGNED_OUT,
-                    statusMessage = "Signed out",
-                    lastSyncedAtEpochMs = null,
-                ),
-            )
+        synchronized(authLock) {
+            authGeneration.incrementAndGet()
+            deps.tokenStore.clear()
+            _state.update { current ->
+                current.copy(
+                    syncState = current.syncState.copy(
+                        isSignedIn = false,
+                        isSigningIn = false,
+                        isConfigured = config != null,
+                        status = SyncStatusKind.SIGNED_OUT,
+                        statusMessage = "Signed out",
+                        lastSyncedAtEpochMs = null,
+                    ),
+                )
+            }
         }
         showToast("Signed out of Google Drive")
     }
@@ -614,22 +639,29 @@ class DesktopWorkspaceController(
         if (!isBackground) {
             cancelPendingDebouncedSync()
         }
-        return syncScope.launch {
-            syncNowAndAwait(isBackground = isBackground)
+        val expectedGen = authGeneration.get()
+        val job = syncScope.launch {
+            syncNowAndAwait(isBackground = isBackground, expectedAuthGeneration = expectedGen)
         }
+        synchronized(syncJobLock) {
+            activeSyncJob = job
+        }
+        return job
     }
 
-    suspend fun syncNowAndAwait(isBackground: Boolean = false): SyncResult? =
-        syncMutex.withLock {
-            runSyncLocked(isBackground = isBackground)
-        }
+    suspend fun syncNowAndAwait(
+        isBackground: Boolean = false,
+        expectedAuthGeneration: Long = authGeneration.get(),
+    ): SyncResult? = syncMutex.withLock {
+        runSyncLocked(isBackground = isBackground, expectedAuthGeneration = expectedAuthGeneration)
+    }
 
     fun notifyLocalMutation() {
         scheduleDebouncedSync()
     }
 
     fun close() {
-        cancelPendingDebouncedSync()
+        cancelPendingAndActiveSyncJobs()
         syncScope.cancel()
     }
 
@@ -642,7 +674,12 @@ class DesktopWorkspaceController(
             val status = when {
                 prev.isSigningIn -> prev.status
                 prev.status == SyncStatusKind.SYNCING -> SyncStatusKind.SYNCING
-                config == null || !hasTokens -> SyncStatusKind.SIGNED_OUT
+                config == null -> SyncStatusKind.SIGNED_OUT
+                !hasTokens -> if (prev.status == SyncStatusKind.AUTH_REQUIRED) {
+                    SyncStatusKind.AUTH_REQUIRED
+                } else {
+                    SyncStatusKind.SIGNED_OUT
+                }
                 prev.status == SyncStatusKind.SYNCED -> SyncStatusKind.SYNCED
                 prev.status == SyncStatusKind.AUTH_REQUIRED -> SyncStatusKind.AUTH_REQUIRED
                 prev.status == SyncStatusKind.ERROR -> SyncStatusKind.ERROR
@@ -651,7 +688,11 @@ class DesktopWorkspaceController(
             val statusMessage = when {
                 prev.isSigningIn || prev.status == SyncStatusKind.SYNCING -> prev.statusMessage
                 config == null -> "Paste your Google Desktop Client ID & Secret to enable sync"
-                !hasTokens -> "Credentials saved. Sign in with Google to sync."
+                !hasTokens -> if (prev.status == SyncStatusKind.AUTH_REQUIRED) {
+                    prev.statusMessage
+                } else {
+                    "Credentials saved. Sign in with Google to sync."
+                }
                 prev.status == SyncStatusKind.SYNCED ||
                     prev.status == SyncStatusKind.ERROR ||
                     prev.status == SyncStatusKind.AUTH_REQUIRED -> prev.statusMessage
@@ -673,48 +714,78 @@ class DesktopWorkspaceController(
     private fun scheduleDebouncedSync() {
         val deps = syncDependencies ?: return
         val currentSync = _state.value.syncState
-        if (!currentSync.isSignedIn || !currentSync.isConfigured) return
-        synchronized(debounceLock) {
+        if (!currentSync.isSignedIn ||
+            !currentSync.isConfigured ||
+            currentSync.status == SyncStatusKind.AUTH_REQUIRED
+        ) {
+            return
+        }
+        val expectedGen = authGeneration.get()
+        synchronized(syncJobLock) {
             debounceJob?.cancel()
             debounceJob = syncScope.launch {
                 delay(deps.debounceMs)
                 syncMutex.withLock {
-                    runSyncLocked(isBackground = true)
+                    runSyncLocked(isBackground = true, expectedAuthGeneration = expectedGen)
                 }
             }
         }
     }
 
     private fun cancelPendingDebouncedSync() {
-        synchronized(debounceLock) {
+        synchronized(syncJobLock) {
             debounceJob?.cancel()
             debounceJob = null
         }
     }
 
-    private suspend fun runSyncLocked(isBackground: Boolean): SyncResult? {
+    private fun cancelPendingAndActiveSyncJobs() {
+        synchronized(syncJobLock) {
+            debounceJob?.cancel()
+            debounceJob = null
+            activeSyncJob?.cancel()
+            activeSyncJob = null
+            activeSignInJob?.cancel()
+            activeSignInJob = null
+        }
+    }
+
+    private suspend fun runSyncLocked(
+        isBackground: Boolean,
+        expectedAuthGeneration: Long,
+    ): SyncResult? {
         val deps = syncDependencies ?: run {
             if (!isBackground) {
                 openSettings()
             }
             return null
         }
+        if (authGeneration.get() != expectedAuthGeneration) return null
+
         val config = deps.loadOAuthConfig()
-        val hasTokens = deps.tokenStore.load() != null
+        val hasTokens = synchronized(authLock) {
+            if (authGeneration.get() != expectedAuthGeneration) return null
+            deps.tokenStore.load() != null
+        }
         if (config == null || !hasTokens) {
-            _state.update { current ->
-                current.copy(
-                    syncState = current.syncState.copy(
-                        isConfigured = config != null,
-                        isSignedIn = hasTokens,
-                        status = SyncStatusKind.SIGNED_OUT,
-                        statusMessage = if (config == null) {
-                            "Configure Google OAuth credentials in Settings"
-                        } else {
-                            "Sign in with Google to sync"
-                        },
-                    ),
-                )
+            synchronized(authLock) {
+                if (authGeneration.get() != expectedAuthGeneration) return null
+                _state.update { current ->
+                    val preserveAuthRequired = config != null &&
+                        current.syncState.status == SyncStatusKind.AUTH_REQUIRED
+                    current.copy(
+                        syncState = current.syncState.copy(
+                            isConfigured = config != null,
+                            isSignedIn = false,
+                            status = if (preserveAuthRequired) SyncStatusKind.AUTH_REQUIRED else SyncStatusKind.SIGNED_OUT,
+                            statusMessage = when {
+                                config == null -> "Configure Google OAuth credentials in Settings"
+                                preserveAuthRequired -> "Google sign-in expired. Please sign in again."
+                                else -> "Sign in with Google to sync"
+                            },
+                        ),
+                    )
+                }
             }
             if (!isBackground) {
                 openSettings()
@@ -722,23 +793,33 @@ class DesktopWorkspaceController(
             return SyncResult.AuthRequired
         }
 
-        _state.update { current ->
-            current.copy(
-                syncState = current.syncState.copy(
-                    status = SyncStatusKind.SYNCING,
-                    statusMessage = "Syncing with Google Drive…",
-                ),
-            )
+        synchronized(authLock) {
+            if (authGeneration.get() != expectedAuthGeneration) return null
+            _state.update { current ->
+                current.copy(
+                    syncState = current.syncState.copy(
+                        status = SyncStatusKind.SYNCING,
+                        statusMessage = "Syncing with Google Drive…",
+                    ),
+                )
+            }
         }
 
+        val guardedTokens = GenerationGuardedTokenStore(
+            delegate = deps.tokenStore,
+            lock = authLock,
+            expectedGeneration = expectedAuthGeneration,
+            currentGeneration = authGeneration::get,
+        )
         val engine = DriveSyncEngine(
             repo = repository,
             inkStore = deps.inkCanvasStore,
             imageStore = imageAssetStore,
             transport = deps.transportFactory(config),
-            tokens = deps.tokenStore,
+            tokens = guardedTokens,
         )
         val result = engine.syncNow()
+        if (authGeneration.get() != expectedAuthGeneration) return null
 
         when (result) {
             is SyncResult.Success -> {
@@ -746,15 +827,18 @@ class DesktopWorkspaceController(
                     reloadWorkspaceFromRepository()
                 }
                 val summary = formatSyncSummary(result)
-                _state.update { current ->
-                    current.copy(
-                        syncState = current.syncState.copy(
-                            status = SyncStatusKind.SYNCED,
-                            isSignedIn = true,
-                            statusMessage = summary,
-                            lastSyncedAtEpochMs = clock(),
-                        ),
-                    )
+                synchronized(authLock) {
+                    if (authGeneration.get() != expectedAuthGeneration) return null
+                    _state.update { current ->
+                        current.copy(
+                            syncState = current.syncState.copy(
+                                status = SyncStatusKind.SYNCED,
+                                isSignedIn = true,
+                                statusMessage = summary,
+                                lastSyncedAtEpochMs = clock(),
+                            ),
+                        )
+                    }
                 }
                 if (!isBackground) {
                     showToast(summary)
@@ -763,27 +847,36 @@ class DesktopWorkspaceController(
                 }
             }
             SyncResult.AuthRequired -> {
-                _state.update { current ->
-                    current.copy(
-                        syncState = current.syncState.copy(
-                            status = SyncStatusKind.AUTH_REQUIRED,
-                            isSignedIn = deps.tokenStore.load() != null,
-                            statusMessage = "Google sign-in expired. Please sign in again.",
-                        ),
-                    )
+                cancelPendingDebouncedSync()
+                synchronized(authLock) {
+                    if (authGeneration.get() != expectedAuthGeneration) return null
+                    deps.tokenStore.clear()
+                    _state.update { current ->
+                        current.copy(
+                            syncState = current.syncState.copy(
+                                status = SyncStatusKind.AUTH_REQUIRED,
+                                isSignedIn = false,
+                                statusMessage = "Google sign-in expired. Please sign in again.",
+                            ),
+                        )
+                    }
                 }
                 if (!isBackground) {
-                    showToast("Google Drive sign-in required")
+                    openSettings()
+                    showToast("Google Drive sign-in expired — please sign in again")
                 }
             }
             is SyncResult.NetworkError -> {
-                _state.update { current ->
-                    current.copy(
-                        syncState = current.syncState.copy(
-                            status = SyncStatusKind.ERROR,
-                            statusMessage = result.message,
-                        ),
-                    )
+                synchronized(authLock) {
+                    if (authGeneration.get() != expectedAuthGeneration) return null
+                    _state.update { current ->
+                        current.copy(
+                            syncState = current.syncState.copy(
+                                status = SyncStatusKind.ERROR,
+                                statusMessage = result.message,
+                            ),
+                        )
+                    }
                 }
                 if (!isBackground) {
                     showToast("Sync failed: ${result.message}")
@@ -791,6 +884,33 @@ class DesktopWorkspaceController(
             }
         }
         return result
+    }
+
+    private class GenerationGuardedTokenStore(
+        private val delegate: TokenStore,
+        private val lock: Any,
+        private val expectedGeneration: Long,
+        private val currentGeneration: () -> Long,
+    ) : TokenStore {
+        override fun load(): OAuthTokens? = synchronized(lock) {
+            if (currentGeneration() == expectedGeneration) delegate.load() else null
+        }
+
+        override fun save(tokens: OAuthTokens) {
+            synchronized(lock) {
+                if (currentGeneration() == expectedGeneration) {
+                    delegate.save(tokens)
+                }
+            }
+        }
+
+        override fun clear() {
+            synchronized(lock) {
+                if (currentGeneration() == expectedGeneration) {
+                    delegate.clear()
+                }
+            }
+        }
     }
 
     private fun reloadWorkspaceFromRepository() {
