@@ -11,4 +11,5 @@ Sketchfy's **Graph** represents parent-child **Note** nesting as **fluid, contin
 
 - Graph layout requires hierarchical containment (e.g., nested force/pack layout with smooth contour hulls around each parent **Note**'s descendants) rather than an off-the-shelf flat force layout.
 - Fluid contour deformation must be bounded inside each **Blob**'s safety padding band so undulating membranes never clip child nodes or collide with sibling **Blobs**.
+- Explicit **Links** anchor to each **Blob**'s live undulating contour margin (with a small origin dot on the source rim) and inherit the source **Blob**'s accent color so nested parent vs. child outgoing edges stay visually unambiguous.
 - Collapsing a **Blob** hides its descendants and aggregates their cross-links onto the collapsed node so large study vaults remain readable.
