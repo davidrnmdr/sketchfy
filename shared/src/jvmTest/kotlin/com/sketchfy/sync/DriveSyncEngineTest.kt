@@ -451,6 +451,190 @@ class DriveSyncEngineTest {
         assertNotNull(deviceB.repo.getNote(NoteId("n-3")))
     }
 
+    @Test
+    fun staleCachedFileIdRecoversByUploadingFreshFile() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+
+        val noteId = NoteId("n-stale")
+        val canvasId = CanvasId("c-stale")
+        deviceA.inkStore.save(sampleCanvas(canvasId, listOf(sampleStroke("s-1")), updatedAt = 1_000L))
+        deviceA.repo.saveNote(sampleSimpleNote(noteId.value, "Original", 1_000L))
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        // Simulate user deleting both files directly in Google Drive without a change entry
+        val staleNoteFileId = assertNotNull(deviceA.repo.getSyncState("drive.file.note.${noteId.value}"))
+        val staleInkFileId = assertNotNull(deviceA.repo.getSyncState("drive.file.ink.${canvasId.value}"))
+        drive.removeFileSilently(staleNoteFileId)
+        drive.removeFileSilently(staleInkFileId)
+
+        // Edit both locally and sync: uploadFile rejects stale existingFileId with NotFound, engine retries with null
+        deviceA.nowMs = 2_000L
+        deviceA.repo.saveNote(sampleSimpleNote(noteId.value, "Updated", 2_000L))
+        deviceA.inkStore.save(sampleCanvas(canvasId, listOf(sampleStroke("s-1"), sampleStroke("s-2")), updatedAt = 2_000L))
+
+        val recovered = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(2, recovered.pushed)
+        assertTrue(deviceA.repo.listDirtyEntries().isEmpty())
+
+        val newNoteFileId = assertNotNull(deviceA.repo.getSyncState("drive.file.note.${noteId.value}"))
+        val newInkFileId = assertNotNull(deviceA.repo.getSyncState("drive.file.ink.${canvasId.value}"))
+        assertTrue(newNoteFileId != staleNoteFileId)
+        assertTrue(newInkFileId != staleInkFileId)
+    }
+
+    @Test
+    fun deletedDriveFolderReturnsNetworkErrorAndRebootstrapsNextSync() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+
+        deviceA.repo.saveNote(sampleSimpleNote("n-folder-1", "Before delete", 1_000L))
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        // Simulate user deleting Sketchfy/notes folder directly in Google Drive
+        val staleNotesFolderId = assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_NOTES))
+        drive.deleteFolderSilently(staleNotesFolderId)
+
+        deviceA.nowMs = 2_000L
+        deviceA.repo.saveNote(sampleSimpleNote("n-folder-2", "After delete", 2_000L))
+
+        // First sync catches NotFound cleanly, returns NetworkError, and clears cached folder IDs
+        val error = assertIs<SyncResult.NetworkError>(deviceA.engine.syncNow())
+        assertTrue(error.message.isNotBlank())
+        assertNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_NOTES))
+        assertEquals(1, deviceA.repo.listDirtyEntries().size)
+
+        // Next sync re-bootstraps folders and pushes the queued note
+        val recovered = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(1, recovered.pushed)
+        assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_NOTES))
+        assertTrue(deviceA.repo.listDirtyEntries().isEmpty())
+    }
+
+    @Test
+    fun pullResolvingToRemoteClearsStaleDirtyEntriesAndSkipsSelfEchoRewrite() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        val noteId = NoteId("n-echo")
+        val base = sampleSimpleNote(noteId.value, "Base", 1_000L)
+        deviceA.repo.saveNote(base)
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+
+        // Part 1: Self-echoed older revision while Device A has newer local edits must not inflate pulled
+        deviceA.nowMs = 2_000L
+        deviceA.repo.saveNote(
+            base.copy(
+                blocks = listOf(TextBlock(BlockId("b-n-echo"), TextStyle.PARAGRAPH, 2_000L, "Newer local edit")),
+                updatedAtEpochMs = 2_000L,
+            ),
+        )
+        val pushAfterSelfEcho = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(0, pushAfterSelfEcho.pulled)
+        assertEquals(1, pushAfterSelfEcho.pushed)
+        assertEquals(0, pushAfterSelfEcho.conflicts)
+
+        // Part 2: Identical concurrent edit resolving to remote clears stale dirty entry (no redundant re-upload)
+        deviceB.nowMs = 1_900L
+        deviceB.repo.saveNote(
+            base.copy(
+                blocks = listOf(TextBlock(BlockId("b-n-echo"), TextStyle.PARAGRAPH, 1_900L, "Newer local edit")),
+                updatedAtEpochMs = 1_900L,
+            ),
+        )
+        assertEquals(1, deviceB.repo.listDirtyEntries().size)
+
+        val resolveOnB = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, resolveOnB.pulled)
+        assertEquals(0, resolveOnB.pushed)
+        assertEquals(0, resolveOnB.conflicts)
+        assertTrue(deviceB.repo.listDirtyEntries().isEmpty())
+    }
+
+    @Test
+    fun remoteRemovalPreservesUnsyncedLocalEditsAndClearsAlreadyPurgedDirtyEntry() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        val editedId = NoteId("n-edited-locally")
+        val bothPurgedId = NoteId("n-both-purged")
+        deviceA.repo.saveNote(sampleSimpleNote(editedId.value, "Keep Me", 1_000L))
+        deviceA.repo.saveNote(sampleSimpleNote(bothPurgedId.value, "Both Delete", 1_000L))
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+
+        // Device A purges both notes and syncs
+        deviceA.nowMs = 2_000L
+        deviceA.repo.purgeNote(editedId)
+        deviceA.repo.purgeNote(bothPurgedId)
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        // Device B edits editedId offline and also purges bothPurgedId locally
+        deviceB.nowMs = 2_500L
+        deviceB.repo.saveNote(sampleSimpleNote(editedId.value, "Unsynced Local Edit", 2_500L))
+        deviceB.repo.purgeNote(bothPurgedId)
+
+        // Sync on Device B preserves editedId (re-uploads as fresh file) and clears bothPurgedId without a no-op push
+        val syncB = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(0, syncB.pulled)
+        assertEquals(1, syncB.pushed)
+        assertEquals("Unsynced Local Edit", deviceB.repo.getNote(editedId)?.title)
+        assertNull(deviceB.repo.getNote(bothPurgedId))
+        assertTrue(deviceB.repo.listDirtyEntries().isEmpty())
+
+        // Device A syncs and receives the preserved note back
+        val syncA = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(1, syncA.pulled)
+        assertEquals("Unsynced Local Edit", deviceA.repo.getNote(editedId)?.title)
+    }
+
+    @Test
+    fun malformedJsonAndForeignFilenamesAreSkippedWithoutWedgingSync() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        // Bootstrap folders and push one valid note
+        deviceA.repo.saveNote(sampleSimpleNote("n-valid", "Valid Note", 1_000L))
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        val rootId = drive.ensureFolder("valid-token", "Sketchfy", null)
+        val notesFolderId = drive.ensureFolder("valid-token", "notes", rootId)
+        val inkFolderId = drive.ensureFolder("valid-token", "ink", rootId)
+        val imagesFolderId = drive.ensureFolder("valid-token", "images", rootId)
+
+        // User drops malformed JSON, unsafe canvasId JSON, and foreign image filename into Drive folders
+        drive.uploadFile("valid-token", notesFolderId, "broken.json", "application/json", "{not valid json".encodeToByteArray())
+        drive.uploadFile("valid-token", inkFolderId, "bad-ink.json", "application/json", "[]".encodeToByteArray())
+        drive.uploadFile(
+            "valid-token",
+            inkFolderId,
+            "unsafe-canvas.json",
+            "application/json",
+            SketchfyJson.encodeToString(sampleCanvas(CanvasId("../escape"), emptyList(), 1_000L)).encodeToByteArray(),
+        )
+        drive.uploadFile("valid-token", imagesFolderId, "photo (1).png", "image/png", byteArrayOf(1, 2, 3, 4))
+
+        // Device B pulls cleanly without throwing, saves valid note, and advances startPageToken
+        val firstPull = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, firstPull.pulled)
+        assertEquals("Valid Note", deviceB.repo.getNote(NoteId("n-valid"))?.title)
+        val tokenAfterFirst = assertNotNull(deviceB.repo.getSyncState(DriveSyncEngine.KEY_START_PAGE_TOKEN))
+
+        // Subsequent incremental sync with another valid note is not wedged
+        deviceA.nowMs = 2_000L
+        deviceA.repo.saveNote(sampleSimpleNote("n-after", "After Junk", 2_000L))
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        val secondPull = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, secondPull.pulled)
+        assertEquals("After Junk", deviceB.repo.getNote(NoteId("n-after"))?.title)
+        assertTrue(deviceB.repo.getSyncState(DriveSyncEngine.KEY_START_PAGE_TOKEN) != tokenAfterFirst)
+    }
+
     private data class TestDevice(
         val repo: NoteRepository,
         val inkStore: JvmInkCanvasStore,
@@ -562,6 +746,16 @@ class DriveSyncEngineTest {
             }
         var maxChangesPerPage: Int? = null
         val notFoundFileIds = mutableSetOf<String>()
+        private val activeFolderIds = mutableSetOf<String>()
+
+        fun removeFileSilently(fileId: String) {
+            files.remove(fileId)
+        }
+
+        fun deleteFolderSilently(folderId: String) {
+            activeFolderIds.remove(folderId)
+            folders.entries.removeIf { it.value == folderId }
+        }
 
         private data class StoredFile(
             val metadata: DriveFileMetadata,
@@ -578,11 +772,18 @@ class DriveSyncEngineTest {
         override suspend fun ensureFolder(accessToken: String, name: String, parentId: String?): String {
             checkAuth(accessToken)
             val key = parentId to name
-            return folders.getOrPut(key) { "folder-${nextId++}" }
+            return folders.getOrPut(key) {
+                val id = "folder-${nextId++}"
+                activeFolderIds.add(id)
+                id
+            }
         }
 
         override suspend fun listFiles(accessToken: String, parentId: String): List<DriveFileMetadata> {
             checkAuth(accessToken)
+            if (parentId !in activeFolderIds) {
+                throw DriveTransportException.NotFound(parentId)
+            }
             return files.values
                 .map { it.metadata }
                 .filter { it.parentId == parentId && !it.trashed }
@@ -597,6 +798,12 @@ class DriveSyncEngineTest {
             existingFileId: String?,
         ): DriveFileMetadata {
             checkAuth(accessToken)
+            if (parentId !in activeFolderIds) {
+                throw DriveTransportException.NotFound(parentId)
+            }
+            if (existingFileId != null && existingFileId !in files) {
+                throw DriveTransportException.NotFound(existingFileId)
+            }
             val fileId = existingFileId
                 ?: files.values.firstOrNull { it.metadata.parentId == parentId && it.metadata.name == name }
                     ?.metadata?.fileId

@@ -10,6 +10,7 @@ import com.sketchfy.domain.model.InkCanvasData
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.SketchfyJson
+import kotlinx.serialization.SerializationException
 
 class DriveSyncEngine(
     private val repo: NoteRepository,
@@ -36,6 +37,9 @@ class DriveSyncEngine(
             )
         } catch (_: DriveTransportException.Unauthorized) {
             SyncResult.AuthRequired
+        } catch (e: DriveTransportException.NotFound) {
+            clearCachedFolderIds()
+            SyncResult.NetworkError(e.message ?: "Google Drive resource not found")
         } catch (e: DriveTransportException.Network) {
             SyncResult.NetworkError(e.message ?: "Google Drive network error")
         }
@@ -179,7 +183,7 @@ class DriveSyncEngine(
             }
         }
 
-        val outcome = applyPendingOps(assetOps + noteOps + removalOps)
+        val outcome = applyPendingOps(removalOps + assetOps + noteOps)
         if (nextStartToken != null) {
             repo.setSyncState(KEY_START_PAGE_TOKEN, nextStartToken)
         }
@@ -194,7 +198,7 @@ class DriveSyncEngine(
         folders.inkId -> {
             if (!file.name.endsWith(".json")) return null
             val bytes = downloadOrNull(session, file.fileId) ?: return null
-            val canvas = SketchfyJson.decodeFromString<InkCanvasData>(bytes.decodeToString())
+            val canvas = decodeOrNull<InkCanvasData>(bytes) ?: return null
             PendingRemoteOp.UpsertInk(file, canvas)
         }
         folders.imagesId -> {
@@ -205,10 +209,18 @@ class DriveSyncEngine(
         folders.notesId -> {
             if (!file.name.endsWith(".json")) return null
             val bytes = downloadOrNull(session, file.fileId) ?: return null
-            val note = SketchfyJson.decodeFromString<Note>(bytes.decodeToString())
+            val note = decodeOrNull<Note>(bytes) ?: return null
             PendingRemoteOp.UpsertNote(file, note)
         }
         else -> null
+    }
+
+    private inline fun <reified T> decodeOrNull(bytes: ByteArray): T? = try {
+        SketchfyJson.decodeFromString<T>(bytes.decodeToString())
+    } catch (_: SerializationException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
     }
 
     private suspend fun downloadOrNull(session: AuthSession, fileId: String): ByteArray? = try {
@@ -255,7 +267,7 @@ class DriveSyncEngine(
                     }
                 }
                 is PendingRemoteOp.UpsertImage -> {
-                    if (applyPulledImage(op.file, op.imageId, op.ext, op.bytes)) {
+                    if (applyPulledImage(op.file, op.imageId, op.ext, op.bytes, pendingDirtyByKey)) {
                         pulled++
                     }
                 }
@@ -265,7 +277,7 @@ class DriveSyncEngine(
                     if (result.hadConflict) conflicts++
                 }
                 is PendingRemoteOp.Remove -> {
-                    if (applyRemoval(op)) {
+                    if (applyRemoval(op, pendingDirtyByKey)) {
                         pulled++
                     }
                 }
@@ -291,10 +303,12 @@ class DriveSyncEngine(
             }
             repo.saveNote(remote, markDirty = false)
             setEntityLastSyncedAt(ENTITY_TYPE_NOTE, remote.id.value, remote.updatedAtEpochMs)
+            clearPendingDirty(ENTITY_TYPE_NOTE, remote.id.value, pendingDirtyByKey)
             return NoteApplyResult(applied = true, hadConflict = false)
         }
         if (local == remote) {
             setEntityLastSyncedAt(ENTITY_TYPE_NOTE, remote.id.value, remote.updatedAtEpochMs)
+            clearPendingDirty(ENTITY_TYPE_NOTE, remote.id.value, pendingDirtyByKey)
             return NoteApplyResult(applied = false, hadConflict = false)
         }
 
@@ -304,12 +318,18 @@ class DriveSyncEngine(
             remote = remote,
             lastSyncedAtMs = lastSyncedAtMs,
         )
+        val changedLocally = outcome.merged != local
         val needsPushBack = outcome.merged != remote
-        repo.saveNote(outcome.merged, markDirty = needsPushBack)
+        if (changedLocally) {
+            repo.saveNote(outcome.merged, markDirty = needsPushBack)
+        } else if (needsPushBack && (ENTITY_TYPE_NOTE to remote.id.value) !in pendingDirtyByKey) {
+            repo.markEntityDirty(ENTITY_TYPE_NOTE, remote.id.value)
+        }
         if (!needsPushBack) {
             setEntityLastSyncedAt(ENTITY_TYPE_NOTE, remote.id.value, outcome.merged.updatedAtEpochMs)
+            clearPendingDirty(ENTITY_TYPE_NOTE, remote.id.value, pendingDirtyByKey)
         }
-        return NoteApplyResult(applied = true, hadConflict = outcome.hadConflictCopy)
+        return NoteApplyResult(applied = changedLocally, hadConflict = outcome.hadConflictCopy)
     }
 
     private fun applyPulledInk(
@@ -317,34 +337,54 @@ class DriveSyncEngine(
         remote: InkCanvasData,
         pendingDirtyByKey: Map<Pair<String, String>, SyncDirtyEntry>,
     ): Boolean {
-        cacheFileMapping(ENTITY_TYPE_INK, remote.canvasId.value, file.fileId)
-        val local = inkStore.load(remote.canvasId)
+        val local = try {
+            inkStore.load(remote.canvasId)
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
         if (local == null) {
             val pendingTombstone = pendingDirtyByKey[ENTITY_TYPE_INK to remote.canvasId.value]
             if (pendingTombstone != null && pendingTombstone.updatedAtEpochMs >= remote.updatedAtEpochMs) {
+                cacheFileMapping(ENTITY_TYPE_INK, remote.canvasId.value, file.fileId)
                 return false
             }
-            inkStore.save(remote, markDirty = false)
+            try {
+                inkStore.save(remote, markDirty = false)
+            } catch (_: IllegalArgumentException) {
+                return false
+            }
+            cacheFileMapping(ENTITY_TYPE_INK, remote.canvasId.value, file.fileId)
             setEntityLastSyncedAt(ENTITY_TYPE_INK, remote.canvasId.value, remote.updatedAtEpochMs)
+            clearPendingDirty(ENTITY_TYPE_INK, remote.canvasId.value, pendingDirtyByKey)
             return true
         }
+        cacheFileMapping(ENTITY_TYPE_INK, remote.canvasId.value, file.fileId)
         if (local == remote) {
             setEntityLastSyncedAt(ENTITY_TYPE_INK, remote.canvasId.value, remote.updatedAtEpochMs)
+            clearPendingDirty(ENTITY_TYPE_INK, remote.canvasId.value, pendingDirtyByKey)
             return false
         }
 
         val lastSyncedAtMs = getEntityLastSyncedAt(ENTITY_TYPE_INK, remote.canvasId.value)
         val merged = mergeInkCanvas(local, remote, lastSyncedAtMs)
+        val changedLocally = merged != local
         val needsPushBack = merged != remote
-        if (merged != local) {
-            inkStore.save(merged, markDirty = false)
+        if (changedLocally) {
+            try {
+                inkStore.save(merged, markDirty = false)
+            } catch (_: IllegalArgumentException) {
+                return false
+            }
         }
         if (needsPushBack) {
-            repo.markEntityDirty(ENTITY_TYPE_INK, remote.canvasId.value)
+            if (changedLocally || (ENTITY_TYPE_INK to remote.canvasId.value) !in pendingDirtyByKey) {
+                repo.markEntityDirty(ENTITY_TYPE_INK, remote.canvasId.value)
+            }
         } else {
             setEntityLastSyncedAt(ENTITY_TYPE_INK, remote.canvasId.value, merged.updatedAtEpochMs)
+            clearPendingDirty(ENTITY_TYPE_INK, remote.canvasId.value, pendingDirtyByKey)
         }
-        return merged != local
+        return changedLocally
     }
 
     private fun mergeInkCanvas(
@@ -375,39 +415,101 @@ class DriveSyncEngine(
         imageId: ImageId,
         ext: String,
         bytes: ByteArray,
+        pendingDirtyByKey: Map<Pair<String, String>, SyncDirtyEntry>,
     ): Boolean {
         val entityKey = "${imageId.value}.$ext"
-        cacheFileMapping(ENTITY_TYPE_IMAGE, entityKey, file.fileId)
-        val existing = imageStore.loadBytes(imageId, ext)
-        if (existing != null && existing.contentEquals(bytes)) {
+        val existing = try {
+            imageStore.loadBytes(imageId, ext)
+        } catch (_: IllegalArgumentException) {
             return false
         }
-        imageStore.save(imageId, ext, bytes, markDirty = false)
+        if (existing != null && existing.contentEquals(bytes)) {
+            cacheFileMapping(ENTITY_TYPE_IMAGE, entityKey, file.fileId)
+            clearPendingDirty(ENTITY_TYPE_IMAGE, entityKey, pendingDirtyByKey)
+            return false
+        }
+        try {
+            imageStore.save(imageId, ext, bytes, markDirty = false)
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
+        cacheFileMapping(ENTITY_TYPE_IMAGE, entityKey, file.fileId)
+        clearPendingDirty(ENTITY_TYPE_IMAGE, entityKey, pendingDirtyByKey)
         return true
     }
 
-    private fun applyRemoval(op: PendingRemoteOp.Remove): Boolean {
+    private fun applyRemoval(
+        op: PendingRemoteOp.Remove,
+        pendingDirtyByKey: Map<Pair<String, String>, SyncDirtyEntry>,
+    ): Boolean {
+        val currentFileId = repo.getSyncState(entityFileKey(op.entityType, op.entityId))
+        if (currentFileId != null && currentFileId != op.fileId) {
+            repo.deleteSyncState(fileIdKey(op.fileId))
+            return false
+        }
         clearFileMapping(op.entityType, op.entityId, op.fileId)
+        val hasPendingDirty = (op.entityType to op.entityId) in pendingDirtyByKey
         return when (op.entityType) {
             ENTITY_TYPE_NOTE -> {
                 val noteId = NoteId(op.entityId)
-                if (repo.getNote(noteId) == null) {
+                val local = repo.getNote(noteId)
+                repo.deleteSyncState(lastSyncedKey(ENTITY_TYPE_NOTE, op.entityId))
+                if (local == null) {
+                    clearPendingDirty(ENTITY_TYPE_NOTE, op.entityId, pendingDirtyByKey)
+                    false
+                } else if (hasPendingDirty) {
+                    // Preserve unsynced local edits; push phase will re-create the remote file.
                     false
                 } else {
                     repo.purgeNote(noteId, markDirty = false)
-                    repo.deleteSyncState(lastSyncedKey(ENTITY_TYPE_NOTE, op.entityId))
                     true
                 }
             }
             ENTITY_TYPE_INK -> {
                 val canvasId = CanvasId(op.entityId)
-                val existed = inkStore.load(canvasId) != null
-                inkStore.delete(canvasId)
+                val local = try {
+                    inkStore.load(canvasId)
+                } catch (_: IllegalArgumentException) {
+                    return false
+                }
                 repo.deleteSyncState(lastSyncedKey(ENTITY_TYPE_INK, op.entityId))
-                existed
+                if (local == null) {
+                    clearPendingDirty(ENTITY_TYPE_INK, op.entityId, pendingDirtyByKey)
+                    false
+                } else if (hasPendingDirty) {
+                    false
+                } else {
+                    try {
+                        inkStore.delete(canvasId)
+                    } catch (_: IllegalArgumentException) {
+                        return false
+                    }
+                    true
+                }
+            }
+            ENTITY_TYPE_IMAGE -> {
+                val parsed = parseImageFileName(op.entityId) ?: return false
+                val existsLocally = try {
+                    imageStore.loadBytes(parsed.first, parsed.second) != null
+                } catch (_: IllegalArgumentException) {
+                    false
+                }
+                if (!existsLocally) {
+                    clearPendingDirty(ENTITY_TYPE_IMAGE, op.entityId, pendingDirtyByKey)
+                }
+                false
             }
             else -> false
         }
+    }
+
+    private fun clearPendingDirty(
+        entityType: String,
+        entityId: String,
+        pendingDirtyByKey: Map<Pair<String, String>, SyncDirtyEntry>,
+    ) {
+        val dirty = pendingDirtyByKey[entityType to entityId] ?: return
+        repo.clearDirtyEntryIfUnchanged(dirty.entityType, dirty.entityId, dirty.updatedAtEpochMs)
     }
 
     private suspend fun pushDirtyEntries(session: AuthSession, folders: DriveFolders): Int {
@@ -440,23 +542,23 @@ class DriveSyncEngine(
         val note = repo.getNote(noteId)
         val existingFileId = repo.getSyncState(entityFileKey(ENTITY_TYPE_NOTE, entry.entityId))
         if (note == null) {
-            deleteRemoteIfKnown(session, ENTITY_TYPE_NOTE, entry.entityId, existingFileId)
+            val deleted = deleteRemoteIfKnown(session, ENTITY_TYPE_NOTE, entry.entityId, existingFileId)
             repo.deleteSyncState(lastSyncedKey(ENTITY_TYPE_NOTE, entry.entityId))
             repo.clearDirtyEntryIfUnchanged(entry.entityType, entry.entityId, entry.updatedAtEpochMs)
-            return true
+            return deleted
         }
 
         val bytes = SketchfyJson.encodeToString(Note.serializer(), note).encodeToByteArray()
-        val uploaded = session.execute { token ->
-            transport.uploadFile(
-                accessToken = token,
-                parentId = folders.notesId,
-                name = "${note.id.value}.json",
-                mimeType = MIME_JSON,
-                bytes = bytes,
-                existingFileId = existingFileId,
-            )
-        }
+        val uploaded = uploadWithStaleIdRecovery(
+            session = session,
+            entityType = ENTITY_TYPE_NOTE,
+            entityId = entry.entityId,
+            parentId = folders.notesId,
+            name = "${note.id.value}.json",
+            mimeType = MIME_JSON,
+            bytes = bytes,
+            existingFileId = existingFileId,
+        )
         cacheFileMapping(ENTITY_TYPE_NOTE, entry.entityId, uploaded.fileId)
         setEntityLastSyncedAt(ENTITY_TYPE_NOTE, entry.entityId, note.updatedAtEpochMs)
         repo.clearDirtyEntryIfUnchanged(entry.entityType, entry.entityId, entry.updatedAtEpochMs)
@@ -472,23 +574,23 @@ class DriveSyncEngine(
         val canvas = inkStore.load(canvasId)
         val existingFileId = repo.getSyncState(entityFileKey(ENTITY_TYPE_INK, entry.entityId))
         if (canvas == null) {
-            deleteRemoteIfKnown(session, ENTITY_TYPE_INK, entry.entityId, existingFileId)
+            val deleted = deleteRemoteIfKnown(session, ENTITY_TYPE_INK, entry.entityId, existingFileId)
             repo.deleteSyncState(lastSyncedKey(ENTITY_TYPE_INK, entry.entityId))
             repo.clearDirtyEntryIfUnchanged(entry.entityType, entry.entityId, entry.updatedAtEpochMs)
-            return true
+            return deleted
         }
 
         val bytes = SketchfyJson.encodeToString(InkCanvasData.serializer(), canvas).encodeToByteArray()
-        val uploaded = session.execute { token ->
-            transport.uploadFile(
-                accessToken = token,
-                parentId = folders.inkId,
-                name = "${canvas.canvasId.value}.json",
-                mimeType = MIME_JSON,
-                bytes = bytes,
-                existingFileId = existingFileId,
-            )
-        }
+        val uploaded = uploadWithStaleIdRecovery(
+            session = session,
+            entityType = ENTITY_TYPE_INK,
+            entityId = entry.entityId,
+            parentId = folders.inkId,
+            name = "${canvas.canvasId.value}.json",
+            mimeType = MIME_JSON,
+            bytes = bytes,
+            existingFileId = existingFileId,
+        )
         cacheFileMapping(ENTITY_TYPE_INK, entry.entityId, uploaded.fileId)
         setEntityLastSyncedAt(ENTITY_TYPE_INK, entry.entityId, canvas.updatedAtEpochMs)
         repo.clearDirtyEntryIfUnchanged(entry.entityType, entry.entityId, entry.updatedAtEpochMs)
@@ -508,24 +610,59 @@ class DriveSyncEngine(
         val bytes = imageStore.loadBytes(imageId, ext)
         val existingFileId = repo.getSyncState(entityFileKey(ENTITY_TYPE_IMAGE, entry.entityId))
         if (bytes == null) {
-            deleteRemoteIfKnown(session, ENTITY_TYPE_IMAGE, entry.entityId, existingFileId)
+            val deleted = deleteRemoteIfKnown(session, ENTITY_TYPE_IMAGE, entry.entityId, existingFileId)
             repo.clearDirtyEntryIfUnchanged(entry.entityType, entry.entityId, entry.updatedAtEpochMs)
-            return true
+            return deleted
         }
 
-        val uploaded = session.execute { token ->
+        val uploaded = uploadWithStaleIdRecovery(
+            session = session,
+            entityType = ENTITY_TYPE_IMAGE,
+            entityId = entry.entityId,
+            parentId = folders.imagesId,
+            name = "${imageId.value}.$ext",
+            mimeType = imageMimeTypeForExt(ext),
+            bytes = bytes,
+            existingFileId = existingFileId,
+        )
+        cacheFileMapping(ENTITY_TYPE_IMAGE, entry.entityId, uploaded.fileId)
+        repo.clearDirtyEntryIfUnchanged(entry.entityType, entry.entityId, entry.updatedAtEpochMs)
+        return true
+    }
+
+    private suspend fun uploadWithStaleIdRecovery(
+        session: AuthSession,
+        entityType: String,
+        entityId: String,
+        parentId: String,
+        name: String,
+        mimeType: String,
+        bytes: ByteArray,
+        existingFileId: String?,
+    ): DriveFileMetadata = try {
+        session.execute { token ->
             transport.uploadFile(
                 accessToken = token,
-                parentId = folders.imagesId,
-                name = "${imageId.value}.$ext",
-                mimeType = imageMimeTypeForExt(ext),
+                parentId = parentId,
+                name = name,
+                mimeType = mimeType,
                 bytes = bytes,
                 existingFileId = existingFileId,
             )
         }
-        cacheFileMapping(ENTITY_TYPE_IMAGE, entry.entityId, uploaded.fileId)
-        repo.clearDirtyEntryIfUnchanged(entry.entityType, entry.entityId, entry.updatedAtEpochMs)
-        return true
+    } catch (e: DriveTransportException.NotFound) {
+        if (existingFileId == null) throw e
+        clearFileMapping(entityType, entityId, existingFileId)
+        session.execute { token ->
+            transport.uploadFile(
+                accessToken = token,
+                parentId = parentId,
+                name = name,
+                mimeType = mimeType,
+                bytes = bytes,
+                existingFileId = null,
+            )
+        }
     }
 
     private suspend fun deleteRemoteIfKnown(
@@ -533,14 +670,23 @@ class DriveSyncEngine(
         entityType: String,
         entityId: String,
         existingFileId: String?,
-    ) {
-        if (existingFileId == null) return
+    ): Boolean {
+        if (existingFileId == null) return false
         try {
             session.execute { token -> transport.deleteFile(token, existingFileId) }
         } catch (_: DriveTransportException.NotFound) {
             // Already absent on Drive
         }
         clearFileMapping(entityType, entityId, existingFileId)
+        return true
+    }
+
+    private fun clearCachedFolderIds() {
+        repo.deleteSyncState(KEY_FOLDER_ROOT)
+        repo.deleteSyncState(KEY_FOLDER_NOTES)
+        repo.deleteSyncState(KEY_FOLDER_INK)
+        repo.deleteSyncState(KEY_FOLDER_IMAGES)
+        repo.deleteSyncState(KEY_FOLDER_CONFLICTS)
     }
 
     private fun cacheFileMapping(entityType: String, entityId: String, fileId: String) {
