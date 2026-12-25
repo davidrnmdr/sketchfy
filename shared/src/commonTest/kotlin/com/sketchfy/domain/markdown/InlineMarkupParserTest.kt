@@ -60,6 +60,26 @@ class InlineMarkupParserTest {
     }
 
     @Test
+    fun handlesBackslashesBeforeMathClosingDelimiters() {
+        assertEquals(
+            listOf(DisplayMath("a \\\\")),
+            InlineMarkupParser.parse("\$\$a \\\\\$\$"),
+        )
+        assertEquals(
+            listOf(InlineMath("a\\\\")),
+            InlineMarkupParser.parse("\$a\\\\\$"),
+        )
+        assertEquals(
+            listOf(InlineMath("\\text{price } \\\$5")),
+            InlineMarkupParser.parse("\$\\text{price } \\\$5\$"),
+        )
+        assertEquals(
+            listOf(InlineMath("a\\\\\\\$b")),
+            InlineMarkupParser.parse("\$a\\\\\\\$b\$"),
+        )
+    }
+
+    @Test
     fun parsesStableIdLinksWithOptionalSectionAndDisplayOverride() {
         val raw = "See [[note:n-1]], [[note:n-1#b-9]], [[note:n-1|Linear]], and [[note:n-1#b-9|Spectral]]."
         val runs = InlineMarkupParser.parse(raw)

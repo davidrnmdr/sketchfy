@@ -164,7 +164,7 @@ object InlineMarkupParser {
         var j = startIndex
         val n = raw.length
         while (j < n) {
-            if (raw[j] == '\\' && j + 1 < n && raw[j + 1] == '$') {
+            if (raw[j] == '\\' && j + 1 < n && (raw[j + 1] == '$' || raw[j + 1] == '\\')) {
                 j += 2
             } else if (raw.startsWith(delimiter, j)) {
                 return j
