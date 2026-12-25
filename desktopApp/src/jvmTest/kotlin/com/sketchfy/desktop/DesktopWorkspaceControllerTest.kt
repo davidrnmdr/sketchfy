@@ -754,4 +754,36 @@ class DesktopWorkspaceControllerTest {
             }
         }
     }
+
+    @Test
+    fun exportVaultToDirectoryExportsActiveNotesAndUpdatesExportState() = withTempVault { vaultDir ->
+        runBlocking {
+            val driver = DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db"))
+            val exportDir = Files.createTempDirectory("sketchfy-ctrl-export")
+            val repo = NoteRepository(db = SketchfyDatabase(driver), clock = { 5_000L })
+            val inkStore = JvmInkCanvasStore(vaultDir)
+            val imageStore = JvmImageAssetStore(vaultDir)
+            val controller = DesktopWorkspaceController(
+                repository = repo,
+                imageAssetStore = imageStore,
+                inkCanvasStore = inkStore,
+                clock = { 5_000L },
+            )
+            try {
+                val job = controller.exportVaultToDirectory(exportDir.toString())
+                assertNotNull(job)
+                job.join()
+
+                val exportState = controller.state.value.exportState
+                assertFalse(exportState.isExporting)
+                assertFalse(exportState.isError)
+                assertTrue(exportState.statusMessage?.contains("Exported 1 note") == true)
+                assertTrue(Files.isRegularFile(exportDir.resolve("Welcome to Sketchfy.md")))
+            } finally {
+                controller.close()
+                driver.close()
+                exportDir.toFile().deleteRecursively()
+            }
+        }
+    }
 }

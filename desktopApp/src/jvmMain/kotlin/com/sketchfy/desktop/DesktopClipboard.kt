@@ -15,6 +15,7 @@ import java.io.FilenameFilter
 import java.nio.file.Files
 import java.nio.file.Path
 import javax.imageio.ImageIO
+import javax.swing.JFileChooser
 
 data class ClipboardImagePayload(
     val bytes: ByteArray,
@@ -150,6 +151,21 @@ object DesktopClipboard {
             readImageFileResult(Path.of(directory, fileName))
         } finally {
             dialog.dispose()
+        }
+    }
+
+    fun pickExportDirectory(parentFrame: Frame? = null): String? {
+        val chooser = JFileChooser().apply {
+            dialogTitle = "Export Sketchfy Vault"
+            fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+            isAcceptAllFileFilterUsed = false
+            approveButtonText = "Export Here"
+        }
+        val result = chooser.showSaveDialog(parentFrame)
+        return if (result == JFileChooser.APPROVE_OPTION) {
+            chooser.selectedFile?.absolutePath
+        } else {
+            null
         }
     }
 

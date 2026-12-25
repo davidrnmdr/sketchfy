@@ -14,6 +14,8 @@ import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.export.ExportSummary
+import com.sketchfy.export.VaultExporter
 import com.sketchfy.graph.RawNoteEdge
 import com.sketchfy.sync.DriveSyncEngine
 import com.sketchfy.sync.DriveTransport
@@ -80,6 +82,12 @@ data class DesktopSyncDependencies(
     val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 )
 
+data class DesktopExportState(
+    val isExporting: Boolean = false,
+    val statusMessage: String? = null,
+    val isError: Boolean = false,
+)
+
 data class DesktopWorkspaceState(
     val activeNotes: List<Note> = emptyList(),
     val trashedNotes: List<Note> = emptyList(),
@@ -94,6 +102,7 @@ data class DesktopWorkspaceState(
     val isHelpOpen: Boolean = false,
     val isSettingsOpen: Boolean = false,
     val syncState: DesktopSyncState = DesktopSyncState(),
+    val exportState: DesktopExportState = DesktopExportState(),
     val syncReloadGeneration: Int = 0,
     val toastMessage: String? = null,
 )
@@ -107,6 +116,7 @@ class DesktopWorkspaceController(
     private val newBlockId: () -> BlockId = BlockId::new,
     private val newCanvasId: () -> CanvasId = CanvasId::new,
     private val syncDependencies: DesktopSyncDependencies? = null,
+    private val inkCanvasStore: InkCanvasStore? = syncDependencies?.inkCanvasStore,
 ) {
     private val _state = MutableStateFlow(DesktopWorkspaceState())
     val state: StateFlow<DesktopWorkspaceState> = _state.asStateFlow()
@@ -658,6 +668,70 @@ class DesktopWorkspaceController(
 
     fun notifyLocalMutation() {
         scheduleDebouncedSync()
+    }
+
+    fun exportVaultToDirectory(outputDir: String): Job? {
+        if (_state.value.exportState.isExporting) return null
+        val store = inkCanvasStore ?: run {
+            val message = "Ink storage is not configured for vault export"
+            _state.update { it.copy(exportState = DesktopExportState(isExporting = false, statusMessage = message, isError = true)) }
+            showToast(message)
+            return null
+        }
+
+        _state.update {
+            it.copy(
+                exportState = DesktopExportState(
+                    isExporting = true,
+                    statusMessage = "Exporting vault…",
+                    isError = false,
+                ),
+            )
+        }
+
+        return syncScope.launch {
+            runCatching {
+                VaultExporter(
+                    repo = repository,
+                    inkStore = store,
+                    imageStore = imageAssetStore,
+                ).exportToDirectory(outputDir)
+            }.fold(
+                onSuccess = { summary ->
+                    val message = formatExportSummary(summary, outputDir)
+                    _state.update {
+                        it.copy(
+                            exportState = DesktopExportState(
+                                isExporting = false,
+                                statusMessage = message,
+                                isError = false,
+                            ),
+                        )
+                    }
+                    showToast(message)
+                },
+                onFailure = { error ->
+                    val message = "Export failed: ${error.message ?: error::class.simpleName}"
+                    _state.update {
+                        it.copy(
+                            exportState = DesktopExportState(
+                                isExporting = false,
+                                statusMessage = message,
+                                isError = true,
+                            ),
+                        )
+                    }
+                    showToast(message)
+                },
+            )
+        }
+    }
+
+    private fun formatExportSummary(summary: ExportSummary, outputDir: String): String {
+        val notesLabel = if (summary.notesExported == 1) "1 note" else "${summary.notesExported} notes"
+        val canvasesLabel = if (summary.canvasesExported == 1) "1 canvas" else "${summary.canvasesExported} canvases"
+        val imagesLabel = if (summary.imagesExported == 1) "1 image" else "${summary.imagesExported} images"
+        return "Exported $notesLabel, $canvasesLabel, $imagesLabel to $outputDir"
     }
 
     fun close() {

@@ -449,6 +449,7 @@ private fun SketchfyDesktopShell(
         SyncSettingsModal(
             isOpen = state.isSettingsOpen,
             syncState = state.syncState,
+            exportState = state.exportState,
             loadInitialConfig = { controller.loadEditableOAuthConfig() },
             onSaveCredentials = { clientId, clientSecret ->
                 controller.saveOAuthConfig(clientId, clientSecret)
@@ -460,6 +461,11 @@ private fun SketchfyDesktopShell(
             },
             onSignOut = { controller.signOut() },
             onSyncNow = { controller.syncNow() },
+            onExportVault = {
+                DesktopClipboard.pickExportDirectory(parentFrame)?.let { dir ->
+                    controller.exportVaultToDirectory(dir)
+                }
+            },
             onDismiss = { controller.closeSettings() },
         )
 

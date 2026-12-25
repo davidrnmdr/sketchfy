@@ -59,11 +59,13 @@ private val SYNC_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern
 internal fun SyncSettingsModal(
     isOpen: Boolean,
     syncState: DesktopSyncState,
+    exportState: DesktopExportState = DesktopExportState(),
     loadInitialConfig: () -> GoogleOAuthConfig?,
     onSaveCredentials: (clientId: String, clientSecret: String) -> Unit,
     onSignIn: (clientId: String, clientSecret: String) -> Unit,
     onSignOut: () -> Unit,
     onSyncNow: () -> Unit,
+    onExportVault: () -> Unit = {},
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -71,11 +73,13 @@ internal fun SyncSettingsModal(
 
     SyncSettingsModalContent(
         syncState = syncState,
+        exportState = exportState,
         loadInitialConfig = loadInitialConfig,
         onSaveCredentials = onSaveCredentials,
         onSignIn = onSignIn,
         onSignOut = onSignOut,
         onSyncNow = onSyncNow,
+        onExportVault = onExportVault,
         onDismiss = onDismiss,
         modifier = modifier,
     )
@@ -84,11 +88,13 @@ internal fun SyncSettingsModal(
 @Composable
 private fun SyncSettingsModalContent(
     syncState: DesktopSyncState,
+    exportState: DesktopExportState,
     loadInitialConfig: () -> GoogleOAuthConfig?,
     onSaveCredentials: (clientId: String, clientSecret: String) -> Unit,
     onSignIn: (clientId: String, clientSecret: String) -> Unit,
     onSignOut: () -> Unit,
     onSyncNow: () -> Unit,
+    onExportVault: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -215,8 +221,65 @@ private fun SyncSettingsModalContent(
                             )
                         }
                     }
+
+                    HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
+
+                    VaultExportSection(
+                        exportState = exportState,
+                        onExportVault = onExportVault,
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VaultExportSection(
+    exportState: DesktopExportState,
+    onExportVault: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Local Vault Export",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CatppuccinMocha.Lavender,
+                )
+                Text(
+                    text = "Export active notes as Markdown with dark-paper SVG ink and images.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CatppuccinMocha.Overlay2,
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            ModalActionButton(
+                label = if (exportState.isExporting) "Exporting…" else "Export Vault…",
+                accentColor = CatppuccinMocha.Green,
+                enabled = !exportState.isExporting,
+                onClick = onExportVault,
+            )
+        }
+        exportState.statusMessage?.let { message ->
+            val statusColor = when {
+                exportState.isError -> CatppuccinMocha.Red
+                exportState.isExporting -> CatppuccinMocha.Sky
+                else -> CatppuccinMocha.Green
+            }
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = statusColor,
+            )
         }
     }
 }
