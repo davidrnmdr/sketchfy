@@ -1,7 +1,10 @@
 package com.sketchfy.graph
 
 import com.sketchfy.domain.model.NoteId
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -405,6 +408,267 @@ class BlobGraphLayoutEngineTest {
                 assertTrue(dist(eigBlob.center, pt) <= eigBlob.radius + EPS)
                 assertTrue(dist(specBlob.center, pt) > specBlob.radius)
                 assertTrue(dist(calcBlob.center, pt) > calcBlob.radius)
+            }
+        }
+    }
+
+    private fun distanceToClosedPolyline(p: Point2D, xs: FloatArray, ys: FloatArray, count: Int): Float {
+        var best = Float.POSITIVE_INFINITY
+        for (i in 0 until count) {
+            val j = (i + 1) % count
+            val ax = xs[i]
+            val ay = ys[i]
+            val bx = xs[j]
+            val by = ys[j]
+            val abx = bx - ax
+            val aby = by - ay
+            val abLenSq = abx * abx + aby * aby
+            val t = if (abLenSq <= 1e-12f) {
+                0f
+            } else {
+                (((p.x - ax) * abx + (p.y - ay) * aby) / abLenSq).coerceIn(0f, 1f)
+            }
+            val projX = ax + t * abx
+            val projY = ay + t * aby
+            val d = hypot(p.x - projX, p.y - projY)
+            if (d < best) best = d
+        }
+        return best
+    }
+
+    private fun blobAt(id: String, center: Point2D, radius: Float = BlobGraphLayoutEngine.LEAF_RADIUS): LaidOutBlob {
+        val n = 32
+        val contour = List(n) { i ->
+            val theta = (2.0 * kotlin.math.PI * i / n).toFloat()
+            Point2D(center.x + cos(theta) * radius, center.y + sin(theta) * radius)
+        }
+        return LaidOutBlob(
+            id = NoteId(id),
+            title = id,
+            depth = 0,
+            center = center,
+            radius = radius,
+            isContainer = false,
+            isCollapsed = false,
+            hiddenChildCount = 0,
+            contour = contour,
+        )
+    }
+
+    @Test
+    fun separatedContainerToExternalAnchorsTrackUndulatingContourOutsideChildren() {
+        val linearAlgebra = leaf("linear-algebra", "Linear Algebra", depth = 1)
+        val calculus = leaf("calculus", "Calculus", depth = 1)
+        val math = container("math", "Math", depth = 0, children = listOf(linearAlgebra, calculus))
+        val physics = leaf("physics", "Physics", depth = 0)
+
+        val scene = BlobGraphLayoutEngine.layout(
+            roots = listOf(math, physics),
+            edges = listOf(ProjectedEdge(NoteId("math"), NoteId("physics"), linkCount = 1)),
+        )
+        val byId = scene.blobs.associateBy { it.id }
+        val mathBlob = assertNotNull(byId[NoteId("math")])
+        val laBlob = assertNotNull(byId[NoteId("linear-algebra")])
+        val calcBlob = assertNotNull(byId[NoteId("calculus")])
+        val physicsBlob = assertNotNull(byId[NoteId("physics")])
+
+        val mathXs = FloatArray(mathBlob.contour.size)
+        val mathYs = FloatArray(mathBlob.contour.size)
+        val physXs = FloatArray(physicsBlob.contour.size)
+        val physYs = FloatArray(physicsBlob.contour.size)
+
+        val sampledStarts = mutableListOf<Point2D>()
+        for (timeSec in listOf(0f, 2.5f, 6.1f)) {
+            val mathCount = BlobGraphLayoutEngine.deformFluidBlobInto(mathBlob, timeSec, outXs = mathXs, outYs = mathYs)
+            val physCount = BlobGraphLayoutEngine.deformFluidBlobInto(physicsBlob, timeSec, outXs = physXs, outYs = physYs)
+
+            val anchors = BlobGraphLayoutEngine.resolveEdgeMarginAnchors(
+                source = mathBlob,
+                target = physicsBlob,
+                sourceXs = mathXs,
+                sourceYs = mathYs,
+                sourceCount = mathCount,
+                targetXs = physXs,
+                targetYs = physYs,
+                targetCount = physCount,
+            )
+
+            assertFinitePoint(anchors.start)
+            assertFinitePoint(anchors.control)
+            assertFinitePoint(anchors.end)
+
+            val startBoundaryDist = distanceToClosedPolyline(anchors.start, mathXs, mathYs, mathCount)
+            assertTrue(
+                startBoundaryDist < 1e-2f,
+                "Expected start on Math deformed contour at t=$timeSec, boundary dist=$startBoundaryDist",
+            )
+            assertTrue(
+                dist(anchors.start, mathBlob.center) > mathBlob.radius * 0.5f,
+                "Expected start away from Math center at t=$timeSec",
+            )
+            assertTrue(
+                dist(anchors.start, laBlob.center) > laBlob.radius,
+                "Expected start strictly outside Linear Algebra circle at t=$timeSec",
+            )
+            assertTrue(
+                dist(anchors.start, calcBlob.center) > calcBlob.radius,
+                "Expected start strictly outside Calculus circle at t=$timeSec",
+            )
+
+            val endBoundaryDist = distanceToClosedPolyline(anchors.end, physXs, physYs, physCount)
+            assertTrue(
+                endBoundaryDist <= 3f,
+                "Expected end within 3f of Physics deformed contour at t=$timeSec, got $endBoundaryDist",
+            )
+
+            sampledStarts.add(anchors.start)
+        }
+
+        assertTrue(
+            dist(sampledStarts[0], sampledStarts[1]) > 0.05f,
+            "Expected start anchor to shift as Math contour breathes between t=0f and t=2.5f",
+        )
+    }
+
+    @Test
+    fun singleChildCoincidentParentChildEdgesAreRetainedAndAnchoredAwayFromTopBadge() {
+        val linearAlgebra = leaf("linear-algebra", "Linear Algebra", depth = 1)
+        val math = container("math", "Math", depth = 0, children = listOf(linearAlgebra))
+
+        val scene = BlobGraphLayoutEngine.layout(
+            roots = listOf(math),
+            edges = listOf(
+                ProjectedEdge(NoteId("math"), NoteId("linear-algebra"), linkCount = 1),
+                ProjectedEdge(NoteId("linear-algebra"), NoteId("math"), linkCount = 2),
+                ProjectedEdge(NoteId("math"), NoteId("math"), linkCount = 1),
+            ),
+        )
+
+        assertEquals(2, scene.edges.size, "Both parent->child and child->parent edges must be retained, self-link dropped")
+
+        val byId = scene.blobs.associateBy { it.id }
+        val mathBlob = assertNotNull(byId[NoteId("math")])
+        val laBlob = assertNotNull(byId[NoteId("linear-algebra")])
+        assertEquals(0f, dist(mathBlob.center, laBlob.center), EPS, "1-child container shares center with its child")
+
+        val mathXs = FloatArray(mathBlob.contour.size)
+        val mathYs = FloatArray(mathBlob.contour.size)
+        val laXs = FloatArray(laBlob.contour.size)
+        val laYs = FloatArray(laBlob.contour.size)
+        val mathCount = BlobGraphLayoutEngine.deformFluidBlobInto(mathBlob, 1.0f, outXs = mathXs, outYs = mathYs)
+        val laCount = BlobGraphLayoutEngine.deformFluidBlobInto(laBlob, 1.0f, outXs = laXs, outYs = laYs)
+
+        val parentToChild = BlobGraphLayoutEngine.resolveEdgeMarginAnchors(
+            source = mathBlob,
+            target = laBlob,
+            sourceXs = mathXs,
+            sourceYs = mathYs,
+            sourceCount = mathCount,
+            targetXs = laXs,
+            targetYs = laYs,
+            targetCount = laCount,
+        )
+        val childToParent = BlobGraphLayoutEngine.resolveEdgeMarginAnchors(
+            source = laBlob,
+            target = mathBlob,
+            sourceXs = laXs,
+            sourceYs = laYs,
+            sourceCount = laCount,
+            targetXs = mathXs,
+            targetYs = mathYs,
+            targetCount = mathCount,
+        )
+
+        for (anchors in listOf(parentToChild, childToParent)) {
+            assertFinitePoint(anchors.start)
+            assertFinitePoint(anchors.control)
+            assertFinitePoint(anchors.end)
+        }
+
+        assertTrue(
+            distanceToClosedPolyline(parentToChild.start, mathXs, mathYs, mathCount) < 1e-2f,
+            "parent->child start must lie on Math contour",
+        )
+        assertTrue(
+            distanceToClosedPolyline(parentToChild.end, laXs, laYs, laCount) <= 3f,
+            "parent->child end must lie near Linear Algebra contour",
+        )
+        assertTrue(
+            parentToChild.start.y > -mathBlob.radius * 0.75f,
+            "parent->child start must avoid top badge zone: y=${parentToChild.start.y}, radius=${mathBlob.radius}",
+        )
+
+        assertTrue(
+            distanceToClosedPolyline(childToParent.start, laXs, laYs, laCount) < 1e-2f,
+            "child->parent start must lie on Linear Algebra contour",
+        )
+        assertTrue(
+            distanceToClosedPolyline(childToParent.end, mathXs, mathYs, mathCount) <= 3f,
+            "child->parent end must lie near Math contour",
+        )
+        assertTrue(
+            childToParent.start.y > -laBlob.radius * 0.75f,
+            "child->parent start must avoid top badge zone: y=${childToParent.start.y}, radius=${laBlob.radius}",
+        )
+    }
+
+    @Test
+    fun computeEdgeFanOffsetsSpreadsClusteredOutgoingEdgesAcrossPiWraparound() {
+        val source = blobAt("source", Point2D(0f, 0f), radius = 40f)
+        val angles = listOf(3.10f, -3.12f, -3.05f)
+        val targets = angles.mapIndexed { idx, angle ->
+            blobAt("t$idx", Point2D(cos(angle) * 300f, sin(angle) * 300f), radius = 28f)
+        }
+
+        val blobsById = (listOf(source) + targets).associateBy { it.id }
+        val edges = targets.map { target ->
+            LaidOutEdge(
+                sourceId = source.id,
+                targetId = target.id,
+                start = source.center,
+                control = BlobGraphLayoutEngine.computeEdgeControlPoint(source.center, target.center),
+                end = target.center,
+                linkCount = 1,
+            )
+        }
+
+        val offsets = BlobGraphLayoutEngine.computeEdgeFanOffsets(edges, blobsById)
+        assertEquals(3, offsets.size)
+        for (offset in offsets) {
+            assertTrue(offset.isFinite(), "Expected finite offset, got $offset")
+            assertTrue(abs(offset) <= 0.45f + EPS, "Expected |offset| <= 0.45f, got $offset")
+        }
+
+        // True circular order is +3.10 (idx 0) -> -3.12 (idx 1) -> -3.05 (idx 2)
+        assertTrue(offsets[0] < -0.05f, "Expected negative offset for +3.10 rad, got ${offsets[0]}")
+        assertEquals(0f, offsets[1], EPS, "Expected centered 0f offset for -3.12 rad, got ${offsets[1]}")
+        assertTrue(offsets[2] > 0.05f, "Expected positive offset for -3.05 rad, got ${offsets[2]}")
+        assertEquals(-offsets[0], offsets[2], EPS, "Expected symmetric fan offsets around center")
+
+        val sourceXs = FloatArray(source.contour.size) { source.contour[it].x }
+        val sourceYs = FloatArray(source.contour.size) { source.contour[it].y }
+        val starts = targets.mapIndexed { idx, target ->
+            val targetXs = FloatArray(target.contour.size) { target.contour[it].x }
+            val targetYs = FloatArray(target.contour.size) { target.contour[it].y }
+            BlobGraphLayoutEngine.resolveEdgeMarginAnchors(
+                source = source,
+                target = target,
+                sourceXs = sourceXs,
+                sourceYs = sourceYs,
+                sourceCount = source.contour.size,
+                targetXs = targetXs,
+                targetYs = targetYs,
+                targetCount = target.contour.size,
+                fanAngleOffsetRad = offsets[idx],
+            ).start
+        }
+
+        for (i in starts.indices) {
+            for (j in i + 1 until starts.size) {
+                assertTrue(
+                    dist(starts[i], starts[j]) > 1f,
+                    "Expected distinct start anchors along Source margin for edges $i and $j: ${starts[i]} vs ${starts[j]}",
+                )
             }
         }
     }

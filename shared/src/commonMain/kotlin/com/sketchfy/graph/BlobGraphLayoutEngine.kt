@@ -1,7 +1,9 @@
 package com.sketchfy.graph
 
+import com.sketchfy.domain.model.NoteId
 import com.sketchfy.ink.geometry.RectF
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -31,6 +33,22 @@ object BlobGraphLayoutEngine {
     private const val EDGE_CURVE_MIN = 14f
     private const val EDGE_CURVE_MAX = 64f
     private const val EDGE_MIN_LENGTH = 1e-3f
+    private const val RAY_PARALLEL_EPS = 1e-6f
+    private const val RAY_SEGMENT_EPS = 1e-4f
+    private const val NESTED_MARGIN = 4f
+    private const val COINCIDENT_CENTER_THRESHOLD = 1f
+    private const val COINCIDENT_NESTED_ANGLE_RAD = 0.35f
+    private const val TIP_PULLBACK = 2f
+    private const val TIP_PULLBACK_MAX_SPAN_RATIO = 0.25f
+    private const val FAN_CLUSTER_THRESHOLD_RAD = 0.35f
+    private const val FAN_STEP_RAD = 0.14f
+    private const val FAN_MAX_OFFSET_RAD = 0.45f
+    private const val TARGET_FAN_DAMPING = 0.5f
+
+    private class IndexedEdgeAngle(
+        val edgeIndex: Int,
+        val angle: Float,
+    )
 
     private class PackedNode(
         val treeNode: LayoutTreeNode,
@@ -155,6 +173,222 @@ object BlobGraphLayoutEngine {
         val curveOffset = (dist * EDGE_CURVE_RATIO).coerceIn(EDGE_CURVE_MIN, EDGE_CURVE_MAX)
         return Point2D(midX + nx * curveOffset, midY + ny * curveOffset)
     }
+
+    fun intersectRayWithClosedContour(
+        origin: Point2D,
+        angleRad: Float,
+        xs: FloatArray,
+        ys: FloatArray,
+        count: Int,
+        fallbackRadius: Float,
+    ): Point2D {
+        val safeAngle = if (angleRad.isFinite()) angleRad else 0f
+        val safeFallback = if (fallbackRadius.isFinite() && fallbackRadius >= 0f) fallbackRadius else 0f
+        val dirX = cos(safeAngle)
+        val dirY = sin(safeAngle)
+        val n = minOf(count, xs.size, ys.size)
+        if (n < 3) {
+            return Point2D(origin.x + dirX * safeFallback, origin.y + dirY * safeFallback)
+        }
+
+        var bestT = -1f
+        for (i in 0 until n) {
+            val j = (i + 1) % n
+            val ax = xs[i]
+            val ay = ys[i]
+            val ex = xs[j] - ax
+            val ey = ys[j] - ay
+            val denom = dirX * ey - dirY * ex
+            if (abs(denom) <= RAY_PARALLEL_EPS) continue
+
+            val rx = ax - origin.x
+            val ry = ay - origin.y
+            val t = (rx * ey - ry * ex) / denom
+            val u = (rx * dirY - ry * dirX) / denom
+            if (t > 0f && t.isFinite() && u >= -RAY_SEGMENT_EPS && u <= 1f + RAY_SEGMENT_EPS) {
+                if (t > bestT) bestT = t
+            }
+        }
+
+        val resolvedT = if (bestT > 0f) bestT else safeFallback
+        return Point2D(origin.x + dirX * resolvedT, origin.y + dirY * resolvedT)
+    }
+
+    fun resolveEdgeMarginAnchors(
+        source: LaidOutBlob,
+        target: LaidOutBlob,
+        sourceXs: FloatArray,
+        sourceYs: FloatArray,
+        sourceCount: Int,
+        targetXs: FloatArray,
+        targetYs: FloatArray,
+        targetCount: Int,
+        fanAngleOffsetRad: Float = 0f,
+    ): EdgeMarginAnchors {
+        val fanOffset = if (fanAngleOffsetRad.isFinite()) fanAngleOffsetRad else 0f
+        val dx = target.center.x - source.center.x
+        val dy = target.center.y - source.center.y
+        val dist = hypot(dx, dy)
+
+        val start: Point2D
+        val rawEnd: Point2D
+        if (isNestedPair(source, target, dist)) {
+            val sourceIsOuter = source.radius > target.radius
+            val outer = if (sourceIsOuter) source else target
+            val inner = if (sourceIsOuter) target else source
+            val outerXs = if (sourceIsOuter) sourceXs else targetXs
+            val outerYs = if (sourceIsOuter) sourceYs else targetYs
+            val outerCount = if (sourceIsOuter) sourceCount else targetCount
+            val innerXs = if (sourceIsOuter) targetXs else sourceXs
+            val innerYs = if (sourceIsOuter) targetYs else sourceYs
+            val innerCount = if (sourceIsOuter) targetCount else sourceCount
+
+            val phi = nestedRayAngle(outer, inner, dist)
+            val rayAngle = phi + fanOffset
+            val outerRim = intersectRayWithClosedContour(
+                origin = outer.center,
+                angleRad = rayAngle,
+                xs = outerXs,
+                ys = outerYs,
+                count = outerCount,
+                fallbackRadius = outer.radius,
+            )
+            val innerRim = intersectRayWithClosedContour(
+                origin = inner.center,
+                angleRad = rayAngle,
+                xs = innerXs,
+                ys = innerYs,
+                count = innerCount,
+                fallbackRadius = inner.radius,
+            )
+            start = if (sourceIsOuter) outerRim else innerRim
+            rawEnd = if (sourceIsOuter) innerRim else outerRim
+        } else {
+            val theta = if (dist.isFinite() && dist >= MIN_DISTANCE_EPS) atan2(dy, dx) else COINCIDENT_NESTED_ANGLE_RAD
+            start = intersectRayWithClosedContour(
+                origin = source.center,
+                angleRad = theta + fanOffset,
+                xs = sourceXs,
+                ys = sourceYs,
+                count = sourceCount,
+                fallbackRadius = source.radius,
+            )
+            rawEnd = intersectRayWithClosedContour(
+                origin = target.center,
+                angleRad = theta + PI.toFloat() - fanOffset * TARGET_FAN_DAMPING,
+                xs = targetXs,
+                ys = targetYs,
+                count = targetCount,
+                fallbackRadius = target.radius,
+            )
+        }
+
+        val end = pullBackTip(start, rawEnd)
+        val control = computeEdgeControlPoint(start, end)
+        return EdgeMarginAnchors(start = start, control = control, end = end)
+    }
+
+    fun computeEdgeFanOffsets(
+        edges: List<LaidOutEdge>,
+        blobsById: Map<NoteId, LaidOutBlob>,
+    ): FloatArray {
+        val offsets = FloatArray(edges.size)
+        if (edges.size < 2) return offsets
+
+        val grouped = LinkedHashMap<NoteId, MutableList<IndexedEdgeAngle>>()
+        for (i in edges.indices) {
+            val edge = edges[i]
+            val source = blobsById[edge.sourceId] ?: continue
+            val target = blobsById[edge.targetId] ?: continue
+            val angle = baseOutgoingAngle(source, target)
+            grouped.getOrPut(edge.sourceId) { ArrayList() }.add(IndexedEdgeAngle(i, angle))
+        }
+
+        for (group in grouped.values) {
+            if (group.size < 2) continue
+            group.sortWith(compareBy<IndexedEdgeAngle> { it.angle }.thenBy { it.edgeIndex })
+
+            val clusters = ArrayList<MutableList<IndexedEdgeAngle>>()
+            var current = ArrayList<IndexedEdgeAngle>()
+            current.add(group[0])
+            for (k in 1 until group.size) {
+                val prev = group[k - 1]
+                val next = group[k]
+                if (next.angle - prev.angle <= FAN_CLUSTER_THRESHOLD_RAD) {
+                    current.add(next)
+                } else {
+                    clusters.add(current)
+                    current = ArrayList()
+                    current.add(next)
+                }
+            }
+            clusters.add(current)
+
+            if (clusters.size >= 2) {
+                val first = clusters.first()
+                val last = clusters.last()
+                if (circularAngleDistance(last.last().angle, first.first().angle) <= FAN_CLUSTER_THRESHOLD_RAD) {
+                    val merged = ArrayList<IndexedEdgeAngle>(last.size + first.size)
+                    merged.addAll(last)
+                    merged.addAll(first)
+                    clusters[0] = merged
+                    clusters.removeAt(clusters.lastIndex)
+                }
+            }
+
+            for (cluster in clusters) {
+                if (cluster.size < 2) continue
+                val half = (cluster.size - 1) * 0.5f
+                for (k in cluster.indices) {
+                    val offset = ((k - half) * FAN_STEP_RAD).coerceIn(-FAN_MAX_OFFSET_RAD, FAN_MAX_OFFSET_RAD)
+                    offsets[cluster[k].edgeIndex] = offset
+                }
+            }
+        }
+        return offsets
+    }
+
+    private fun isNestedPair(source: LaidOutBlob, target: LaidOutBlob, dist: Float): Boolean =
+        source.radius != target.radius &&
+            dist.isFinite() &&
+            dist < abs(source.radius - target.radius) + NESTED_MARGIN
+
+    private fun nestedRayAngle(outer: LaidOutBlob, inner: LaidOutBlob, dist: Float): Float =
+        if (dist.isFinite() && dist >= COINCIDENT_CENTER_THRESHOLD) {
+            atan2(inner.center.y - outer.center.y, inner.center.x - outer.center.x)
+        } else {
+            COINCIDENT_NESTED_ANGLE_RAD
+        }
+
+    private fun baseOutgoingAngle(source: LaidOutBlob, target: LaidOutBlob): Float {
+        val dx = target.center.x - source.center.x
+        val dy = target.center.y - source.center.y
+        val dist = hypot(dx, dy)
+        return if (isNestedPair(source, target, dist)) {
+            val outer = if (source.radius > target.radius) source else target
+            val inner = if (source.radius > target.radius) target else source
+            nestedRayAngle(outer, inner, dist)
+        } else if (dist.isFinite() && dist >= MIN_DISTANCE_EPS) {
+            atan2(dy, dx)
+        } else {
+            COINCIDENT_NESTED_ANGLE_RAD
+        }
+    }
+
+    private fun pullBackTip(start: Point2D, rawEnd: Point2D): Point2D {
+        val spanX = start.x - rawEnd.x
+        val spanY = start.y - rawEnd.y
+        val span = hypot(spanX, spanY)
+        if (!span.isFinite() || span < EDGE_MIN_LENGTH) return rawEnd
+        val pullback = minOf(TIP_PULLBACK, span * TIP_PULLBACK_MAX_SPAN_RATIO)
+        return Point2D(
+            x = rawEnd.x + (spanX / span) * pullback,
+            y = rawEnd.y + (spanY / span) * pullback,
+        )
+    }
+
+    private fun circularAngleDistance(a: Float, b: Float): Float =
+        abs(atan2(sin(a - b), cos(a - b)))
 
     private fun sanitizeAmplitude(maxAmplitude: Float): Float =
         if (maxAmplitude.isFinite() && maxAmplitude > 0f) {
@@ -370,11 +604,6 @@ object BlobGraphLayoutEngine {
             if (edge.sourceId == edge.targetId) continue
             val source = blobsById[edge.sourceId] ?: continue
             val target = blobsById[edge.targetId] ?: continue
-
-            val dx = target.center.x - source.center.x
-            val dy = target.center.y - source.center.y
-            val dist = hypot(dx, dy)
-            if (!dist.isFinite() || dist < EDGE_MIN_LENGTH) continue
 
             result.add(
                 LaidOutEdge(

@@ -54,6 +54,12 @@ data class LaidOutEdge(
     val linkCount: Int,
 )
 
+data class EdgeMarginAnchors(
+    val start: Point2D,
+    val control: Point2D,
+    val end: Point2D,
+)
+
 data class GraphScene(
     val blobs: List<LaidOutBlob>,
     val edges: List<LaidOutEdge>,
