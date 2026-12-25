@@ -29,6 +29,7 @@ kotlin {
             implementation(libs.compose.material3)
             implementation(libs.kotlinx.serialization.json)
             implementation(libs.kotlinx.coroutines.core)
+            implementation(libs.latex.renderer)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

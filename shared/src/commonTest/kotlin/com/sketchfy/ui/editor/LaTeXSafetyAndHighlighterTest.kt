@@ -1,0 +1,91 @@
+package com.sketchfy.ui.editor
+
+import com.sketchfy.ui.theme.CatppuccinMocha
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class LaTeXSafetyAndHighlighterTest {
+
+    @Test
+    fun safePrepareLatexAcceptsValidFormulasAndEscapedBraces() {
+        val frac = safePrepareLatex("\\frac{1}{2}")
+        val okFrac = assertIs<LatexRenderResult.Ok>(frac)
+        assertEquals("\\frac{1}{2}", okFrac.latex)
+
+        val setNotation = safePrepareLatex("\\{a, b\\}")
+        val okSet = assertIs<LatexRenderResult.Ok>(setNotation)
+        assertEquals("\\{a, b\\}", okSet.latex)
+
+        val env = safePrepareLatex("\\begin{matrix} 1 & 2 \\\\ 3 & 4 \\end{matrix}")
+        assertIs<LatexRenderResult.Ok>(env)
+    }
+
+    @Test
+    fun safePrepareLatexReturnsFallbackForUnbalancedBracesWithoutThrowing() {
+        val unclosed = safePrepareLatex("\\frac{1{2}")
+        val fallbackUnclosed = assertIs<LatexRenderResult.Fallback>(unclosed)
+        assertEquals("\\frac{1{2}", fallbackUnclosed.rawText)
+        assertTrue(fallbackUnclosed.reason.isNotBlank())
+
+        val extraClose = safePrepareLatex("x + y}")
+        val fallbackExtra = assertIs<LatexRenderResult.Fallback>(extraClose)
+        assertEquals("x + y}", fallbackExtra.rawText)
+    }
+
+    @Test
+    fun safePrepareLatexReturnsFallbackForBlankOrMismatchedDelimitersAndEnvironments() {
+        assertIs<LatexRenderResult.Fallback>(safePrepareLatex("   "))
+        assertIs<LatexRenderResult.Fallback>(safePrepareLatex("\\left( x + 1"))
+        assertIs<LatexRenderResult.Fallback>(safePrepareLatex("x + 1 \\right)"))
+        assertIs<LatexRenderResult.Fallback>(safePrepareLatex("\\begin{matrix} a & b \\end{cases}"))
+        assertIs<LatexRenderResult.Fallback>(safePrepareLatex("\\begin{aligned} x = 1"))
+    }
+
+    @Test
+    fun highlightCodeKotlinEmitsDistinctKeywordStringNumberAndCommentSpans() {
+        val source = "fun main() { val x = \"hi\" // ok }"
+        val highlighted = highlightCode(source, "kotlin")
+
+        assertEquals(source, highlighted.text)
+
+        val keywordColors = highlighted.spanStyles
+            .filter { it.item.color == CatppuccinMocha.Mauve }
+            .map { source.substring(it.start, it.end) }
+        val stringColors = highlighted.spanStyles
+            .filter { it.item.color == CatppuccinMocha.Green }
+            .map { source.substring(it.start, it.end) }
+        val commentColors = highlighted.spanStyles
+            .filter { it.item.color == CatppuccinMocha.Overlay1 }
+            .map { source.substring(it.start, it.end) }
+
+        assertTrue("fun" in keywordColors && "val" in keywordColors, "Expected keyword spans, got $keywordColors")
+        assertTrue("\"hi\"" in stringColors, "Expected string span, got $stringColors")
+        assertTrue("// ok }" in commentColors, "Expected comment span, got $commentColors")
+
+        val withNumbers = highlightCode("val n = 42 + 3.14", "kotlin")
+        val numberTokens = withNumbers.spanStyles
+            .filter { it.item.color == CatppuccinMocha.Peach }
+            .map { withNumbers.text.substring(it.start, it.end) }
+        assertEquals(listOf("42", "3.14"), numberTokens)
+    }
+
+    @Test
+    fun highlightCodeSupportsPythonSqlAndPlainText() {
+        val py = "def foo(): return 'bar' # comment"
+        val pyHighlighted = highlightCode(py, "python")
+        assertTrue(pyHighlighted.spanStyles.any { it.item.color == CatppuccinMocha.Mauve && py.substring(it.start, it.end) == "def" })
+        assertTrue(pyHighlighted.spanStyles.any { it.item.color == CatppuccinMocha.Green && py.substring(it.start, it.end) == "'bar'" })
+        assertTrue(pyHighlighted.spanStyles.any { it.item.color == CatppuccinMocha.Overlay1 && py.substring(it.start, it.end) == "# comment" })
+
+        val sql = "SELECT id FROM notes -- query"
+        val sqlHighlighted = highlightCode(sql, "sql")
+        assertTrue(sqlHighlighted.spanStyles.any { it.item.color == CatppuccinMocha.Mauve && sql.substring(it.start, it.end) == "SELECT" })
+        assertTrue(sqlHighlighted.spanStyles.any { it.item.color == CatppuccinMocha.Overlay1 && sql.substring(it.start, it.end) == "-- query" })
+
+        val plain = highlightCode("fun main() // plain", "text")
+        assertEquals("fun main() // plain", plain.text)
+        assertTrue(plain.spanStyles.isEmpty())
+    }
+}
