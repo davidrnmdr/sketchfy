@@ -236,15 +236,20 @@ object BlockEditorReducer {
         val updatedBlock = when (block) {
             is TextBlock -> block.copy(text = action.text, updatedAtEpochMs = nowMs)
             is HeadingBlock -> block.copy(text = action.text, updatedAtEpochMs = nowMs)
+            is ImageBlock -> block.copy(caption = action.text.ifBlank { null }, updatedAtEpochMs = nowMs)
             else -> return state
         }
-        val popup = detectPopup(
-            blockId = action.blockId,
-            text = action.text,
-            cursorOffset = action.cursorOffset,
-            allowSlash = block is TextBlock,
-            allNotes = allNotes,
-        )
+        val popup = if (block is ImageBlock) {
+            null
+        } else {
+            detectPopup(
+                blockId = action.blockId,
+                text = action.text,
+                cursorOffset = action.cursorOffset,
+                allowSlash = block is TextBlock,
+                allNotes = allNotes,
+            )
+        }
         return state.copy(
             note = state.note.replaceBlockAt(index, updatedBlock, nowMs),
             focusedBlockId = action.blockId,
