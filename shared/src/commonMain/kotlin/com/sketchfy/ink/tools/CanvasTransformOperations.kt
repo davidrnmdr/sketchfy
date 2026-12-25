@@ -3,6 +3,7 @@ package com.sketchfy.ink.tools
 import com.sketchfy.domain.model.InkCanvasData
 import com.sketchfy.domain.model.Stroke
 import com.sketchfy.domain.model.StrokeId
+import com.sketchfy.ink.geometry.RectF
 import com.sketchfy.ink.geometry.StrokeGeometry
 
 const val MIN_CANVAS_HEIGHT = 400f
@@ -24,10 +25,23 @@ fun selectStrokesInLasso(
 ): Set<StrokeId> {
     if (polygon.size < 3 || strokes.isEmpty()) return emptySet()
 
+    var minX = Float.POSITIVE_INFINITY
+    var minY = Float.POSITIVE_INFINITY
+    var maxX = Float.NEGATIVE_INFINITY
+    var maxY = Float.NEGATIVE_INFINITY
+    for ((px, py) in polygon) {
+        if (px < minX) minX = px
+        if (py < minY) minY = py
+        if (px > maxX) maxX = px
+        if (py > maxY) maxY = py
+    }
+    val polygonBounds = RectF(minX, minY, maxX, maxY)
+
     val selected = LinkedHashSet<StrokeId>()
     for (stroke in strokes) {
         val points = stroke.points
         if (points.isEmpty()) continue
+        if (!StrokeGeometry.boundingBox(stroke).intersects(polygonBounds)) continue
 
         var insideCount = 0
         for (p in points) {
@@ -122,8 +136,14 @@ fun computeClampedVerticalShift(
         maxStrokeBottomAfterShift + VERTICAL_SPACE_MARGIN,
     )
 
+    val finalAppliedDeltaY = if (affectedIds.isEmpty()) {
+        newLogicalHeight - canvas.logicalHeight
+    } else {
+        appliedDeltaY
+    }
+
     return VerticalShiftResult(
-        appliedDeltaY = appliedDeltaY,
+        appliedDeltaY = finalAppliedDeltaY,
         affectedIds = affectedIds,
         newLogicalHeight = newLogicalHeight,
     )

@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -33,15 +34,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -130,6 +140,8 @@ fun InlineInkCanvasBlock(
     onExpandFocus: (CanvasId) -> Unit,
     onHeightChanged: (Float) -> Unit,
     onBackgroundChanged: (PaperBackground) -> Unit = {},
+    onInteract: () -> Unit = {},
+    onSaveError: (String) -> Unit = {},
     surfaceRegistry: InkSurfaceRegistry? = null,
     modifier: Modifier = Modifier,
     refreshKey: Int = 0,
@@ -138,12 +150,22 @@ fun InlineInkCanvasBlock(
     val latestOnHeightChanged by rememberUpdatedState(onHeightChanged)
     val latestOnBackgroundChanged by rememberUpdatedState(onBackgroundChanged)
     val latestOnExpandFocus by rememberUpdatedState(onExpandFocus)
+    val latestOnInteract by rememberUpdatedState(onInteract)
+    val latestOnSaveError by rememberUpdatedState(onSaveError)
 
-    var lastNotifiedHeight by remember(block.canvasId, store, refreshKey) { mutableStateOf(block.logicalHeight) }
-    var lastNotifiedBackground by remember(block.canvasId, store, refreshKey) { mutableStateOf(block.background) }
+    val saver = remember(block.canvasId, store, refreshKey) {
+        CoalescedCanvasSaver(
+            store = store,
+            onSaveError = { latestOnSaveError(it) },
+        )
+    }
 
     val engine = remember(block.canvasId, store, refreshKey) {
-        val loaded = store.load(block.canvasId) ?: InkCanvasData(
+        val loaded = try {
+            store.load(block.canvasId)
+        } catch (_: Exception) {
+            null
+        } ?: InkCanvasData(
             canvasId = block.canvasId,
             logicalWidth = block.logicalWidth,
             logicalHeight = block.logicalHeight,
@@ -151,12 +173,12 @@ fun InlineInkCanvasBlock(
             strokes = emptyList(),
             updatedAtEpochMs = block.updatedAtEpochMs,
         )
-        lastNotifiedHeight = loaded.logicalHeight
-        lastNotifiedBackground = loaded.background
+        var lastNotifiedHeight = loaded.logicalHeight
+        var lastNotifiedBackground = loaded.background
         InkEngine(
             initial = loaded,
             onCommit = { updated ->
-                store.save(updated)
+                saver.enqueue(updated)
                 if (updated.logicalHeight != lastNotifiedHeight) {
                     lastNotifiedHeight = updated.logicalHeight
                     latestOnHeightChanged(updated.logicalHeight)
@@ -176,6 +198,12 @@ fun InlineInkCanvasBlock(
     val gestureLatch = remember(block.canvasId) {
         SurfaceGestureLatch(canvasId = block.canvasId, layer = SurfaceLayer.INLINE)
     }
+    val focusRequester = remember(block.canvasId) { FocusRequester() }
+
+    val handleExpandFocus: () -> Unit = {
+        saver.flushPending()
+        latestOnExpandFocus(block.canvasId)
+    }
 
     DisposableEffect(surfaceRegistry, block.canvasId, policy.acceptsStylusDrawing) {
         if (!policy.acceptsStylusDrawing) {
@@ -192,6 +220,12 @@ fun InlineInkCanvasBlock(
         }
     }
 
+    DisposableEffect(saver) {
+        onDispose {
+            saver.close()
+        }
+    }
+
     LaunchedEffect(stylusSource, engine, policy.acceptsStylusDrawing) {
         gestureLatch.reset()
         if (stylusSource == null || !policy.acceptsStylusDrawing) return@LaunchedEffect
@@ -203,6 +237,10 @@ fun InlineInkCanvasBlock(
                 fallbackViewport = viewport,
             )
             if (filtered.isNotEmpty()) {
+                if (filtered.any { it.action == StylusAction.DOWN }) {
+                    latestOnInteract()
+                    focusRequester.requestFocus()
+                }
                 engine.onStylusSamples(filtered) { xPx, yPx ->
                     viewport.toCanvasCoords(xPx, yPx)
                 }
@@ -210,8 +248,41 @@ fun InlineInkCanvasBlock(
         }
     }
 
+    val focusAndShortcutModifier = if (!policy.readOnly) {
+        Modifier
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val primaryMod = event.isCtrlPressed || event.isMetaPressed
+                when {
+                    (event.key == Key.Delete || event.key == Key.Backspace) &&
+                        engine.state.value.selectedStrokeIds.isNotEmpty() -> {
+                        engine.deleteSelectedStrokes()
+                        true
+                    }
+                    primaryMod && (
+                        (event.key == Key.Z && event.isShiftPressed) ||
+                            event.key == Key.Y
+                        ) -> {
+                        engine.redo()
+                        true
+                    }
+                    primaryMod && event.key == Key.Z -> {
+                        engine.undo()
+                        true
+                    }
+                    else -> false
+                }
+            }
+    } else {
+        Modifier
+    }
+
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(focusAndShortcutModifier),
         shape = RoundedCornerShape(10.dp),
         color = CatppuccinMocha.Mantle,
         border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
@@ -235,7 +306,7 @@ fun InlineInkCanvasBlock(
                         ToolbarPillButton(
                             label = "Expand",
                             accent = CatppuccinMocha.Mauve,
-                            onClick = { latestOnExpandFocus(block.canvasId) },
+                            onClick = handleExpandFocus,
                         )
                     },
                 )
@@ -252,7 +323,7 @@ fun InlineInkCanvasBlock(
                 val heightDp = with(density) { (logicalHeight * fitScale).toDp() }
 
                 val interactionModifier = if (policy.inlineTapAction == InlineTapAction.OPEN_FOCUS_VIEWER) {
-                    Modifier.clickable { latestOnExpandFocus(block.canvasId) }
+                    Modifier.clickable(onClick = handleExpandFocus)
                 } else {
                     Modifier.mouseDrawingInput(
                         enabled = policy.acceptsStylusDrawing,
@@ -260,6 +331,10 @@ fun InlineInkCanvasBlock(
                         toCanvasCoordsLocal = { localX, localY ->
                             val s = fitScaleState.value.coerceAtLeast(0.0001f)
                             (localX / s) to (localY / s)
+                        },
+                        onGestureStart = {
+                            latestOnInteract()
+                            focusRequester.requestFocus()
                         },
                     )
                 }
@@ -675,6 +750,7 @@ internal fun Modifier.mouseDrawingInput(
     enabled: Boolean,
     engine: InkEngine,
     toCanvasCoordsLocal: (Float, Float) -> Pair<Float, Float>,
+    onGestureStart: () -> Unit = {},
 ): Modifier = if (!enabled) {
     this
 } else {
@@ -685,16 +761,20 @@ internal fun Modifier.mouseDrawingInput(
             if (!currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
 
             down.consume()
+            onGestureStart()
+            var lastX = down.position.x
+            var lastY = down.position.y
+            var lastTimestampUs = down.uptimeMillis * 1_000L
             engine.onStylusSamples(
                 samples = listOf(
                     StylusSample(
-                        xPx = down.position.x,
-                        yPx = down.position.y,
+                        xPx = lastX,
+                        yPx = lastY,
                         pressure = DEFAULT_MOUSE_PRESSURE,
                         isBarrelPressed = false,
                         isEraserTip = false,
                         action = StylusAction.DOWN,
-                        timestampUs = down.uptimeMillis * 1_000L,
+                        timestampUs = lastTimestampUs,
                     ),
                 ),
                 toCanvasCoords = toCanvasCoordsLocal,
@@ -703,7 +783,24 @@ internal fun Modifier.mouseDrawingInput(
             val pointerId = down.id
             while (true) {
                 val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                val change = event.changes.firstOrNull { it.id == pointerId }
+                if (change == null) {
+                    engine.onStylusSamples(
+                        samples = listOf(
+                            StylusSample(
+                                xPx = lastX,
+                                yPx = lastY,
+                                pressure = DEFAULT_MOUSE_PRESSURE,
+                                isBarrelPressed = false,
+                                isEraserTip = false,
+                                action = StylusAction.CANCEL,
+                                timestampUs = lastTimestampUs,
+                            ),
+                        ),
+                        toCanvasCoords = toCanvasCoordsLocal,
+                    )
+                    break
+                }
                 if (!change.pressed) {
                     change.consume()
                     engine.onStylusSamples(
@@ -723,16 +820,19 @@ internal fun Modifier.mouseDrawingInput(
                     break
                 } else if (change.position != change.previousPosition) {
                     change.consume()
+                    lastX = change.position.x
+                    lastY = change.position.y
+                    lastTimestampUs = change.uptimeMillis * 1_000L
                     engine.onStylusSamples(
                         samples = listOf(
                             StylusSample(
-                                xPx = change.position.x,
-                                yPx = change.position.y,
+                                xPx = lastX,
+                                yPx = lastY,
                                 pressure = DEFAULT_MOUSE_PRESSURE,
                                 isBarrelPressed = false,
                                 isEraserTip = false,
                                 action = StylusAction.MOVE,
-                                timestampUs = change.uptimeMillis * 1_000L,
+                                timestampUs = lastTimestampUs,
                             ),
                         ),
                         toCanvasCoords = toCanvasCoordsLocal,

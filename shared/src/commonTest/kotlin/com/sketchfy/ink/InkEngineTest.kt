@@ -606,6 +606,81 @@ class InkEngineTest {
         assertEquals(2, commits.size)
     }
 
+    @Test
+    fun droppedUpFollowedByNewDownWithOverrideRevertsLivePreviewWithoutCorruptingUndo() {
+        val original = horizontalStroke("existing", y = 100f)
+        val commits = mutableListOf<InkCanvasData>()
+        val engine = InkEngine(
+            initial = emptyCanvas(logicalHeight = 700f, strokes = listOf(original)),
+            onCommit = { commits.add(it) },
+        )
+
+        // Start a barrel-button stroke-eraser gesture that hides `existing` in live preview, then DROP the UP event
+        engine.onStylusSamples(
+            listOf(
+                sample(100f, 100f, StylusAction.DOWN, isBarrelPressed = true, timeUs = 0L),
+            ),
+            identityCoords,
+        )
+        assertTrue(engine.state.value.canvas.strokes.isEmpty(), "Uncommitted barrel erase should hide stroke in preview")
+        assertTrue(commits.isEmpty())
+
+        // Next DOWN arrives as a normal PEN stroke without an intervening UP/CANCEL
+        engine.onStylusSamples(
+            listOf(
+                sample(200f, 250f, StylusAction.DOWN, isBarrelPressed = false, timeUs = 10_000L),
+                sample(260f, 250f, StylusAction.MOVE, isBarrelPressed = false, timeUs = 20_000L),
+                sample(320f, 250f, StylusAction.UP, isBarrelPressed = false, timeUs = 30_000L),
+            ),
+            identityCoords,
+        )
+
+        // The uncommitted erase must have been reverted before the new stroke committed
+        assertEquals(2, engine.state.value.canvas.strokes.size)
+        assertEquals(original, engine.state.value.canvas.strokes[0])
+        assertEquals(1, commits.size)
+        assertTrue(engine.state.value.canUndo)
+
+        // Single undo removes only the pen stroke and leaves `original` intact
+        engine.undo()
+        assertEquals(listOf(original), engine.state.value.canvas.strokes)
+        assertFalse(engine.state.value.canUndo)
+    }
+
+    @Test
+    fun verticalSpaceDraggedUpwardAtMinHeightBelowAllStrokesPushesNoUndoAndSkipsCommit() {
+        val upper = horizontalStroke("upper", y = 100f)
+        val commits = mutableListOf<InkCanvasData>()
+        val engine = InkEngine(
+            initial = emptyCanvas(logicalHeight = 400f, strokes = listOf(upper)),
+            onCommit = { commits.add(it) },
+        )
+        engine.setTool(ActiveToolKind.VERTICAL_SPACE)
+
+        engine.onStylusSamples(
+            listOf(
+                sample(100f, 350f, StylusAction.DOWN, timeUs = 0L),
+                sample(100f, 250f, StylusAction.MOVE, timeUs = 10_000L),
+            ),
+            identityCoords,
+        )
+        // Divider stays clamped at anchor because no strokes are below it and height is already at MIN_CANVAS_HEIGHT
+        assertEquals(350f, engine.state.value.verticalDividerY)
+        assertEquals(400f, engine.state.value.canvas.logicalHeight, 1e-3f)
+
+        engine.onStylusSamples(
+            listOf(
+                sample(100f, 250f, StylusAction.UP, timeUs = 20_000L),
+            ),
+            identityCoords,
+        )
+
+        assertNull(engine.state.value.verticalDividerY)
+        assertEquals(400f, engine.state.value.canvas.logicalHeight, 1e-3f)
+        assertFalse(engine.state.value.canUndo)
+        assertTrue(commits.isEmpty())
+    }
+
     private fun emptyCanvas(
         logicalHeight: Float = 700f,
         background: PaperBackground = PaperBackground.GRID,

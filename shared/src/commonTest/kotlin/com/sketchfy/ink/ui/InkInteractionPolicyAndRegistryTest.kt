@@ -1,8 +1,10 @@
 package com.sketchfy.ink.ui
 
+import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.domain.model.BlockId
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.InkCanvasBlock
+import com.sketchfy.domain.model.InkCanvasData
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.PaperBackground
@@ -14,6 +16,9 @@ import com.sketchfy.ink.tools.MIN_CANVAS_HEIGHT
 import com.sketchfy.ui.editor.BlockEditorReducer
 import com.sketchfy.ui.editor.BlockEditorState
 import com.sketchfy.ui.editor.EditorAction
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Runnable
+import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -215,6 +220,93 @@ class InkInteractionPolicyAndRegistryTest {
     }
 
     @Test
+    fun `SurfaceGestureLatch emits synthetic CANCEL before DOWN when already latched`() {
+        val registry = InkSurfaceRegistry()
+        val c1 = CanvasId("canvas-1")
+        registry.registerSurface(c1, SurfaceViewport(0f, 0f, 500f, 300f, scale = 1f), SurfaceLayer.INLINE)
+
+        val latch = SurfaceGestureLatch(c1, SurfaceLayer.INLINE)
+
+        // Initial DOWN latches c1 (UP is dropped)
+        val firstDown = sample(100f, 100f, StylusAction.DOWN, 1_000L)
+        assertEquals(listOf(firstDown), latch.filterForSurface(listOf(firstDown), registry, null))
+        assertTrue(latch.isLatched)
+
+        // Second DOWN on the SAME surface emits synthetic CANCEL followed by the new DOWN
+        val secondDown = sample(140f, 120f, StylusAction.DOWN, 2_000L)
+        val reLatched = latch.filterForSurface(listOf(secondDown), registry, null)
+        assertEquals(
+            listOf(secondDown.copy(action = StylusAction.CANCEL), secondDown),
+            reLatched,
+        )
+        assertTrue(latch.isLatched)
+
+        // Third DOWN outside the surface emits synthetic CANCEL and unlatches
+        val outsideDown = sample(800f, 800f, StylusAction.DOWN, 3_000L)
+        val cancelled = latch.filterForSurface(listOf(outsideDown), registry, null)
+        assertEquals(listOf(outsideDown.copy(action = StylusAction.CANCEL)), cancelled)
+        assertFalse(latch.isLatched)
+    }
+
+    @Test
+    fun `CoalescedCanvasSaver coalesces rapid saves flushes synchronously and reports errors`() {
+        val saved = mutableListOf<InkCanvasData>()
+        var failWith: Exception? = null
+        val store = object : InkCanvasStore {
+            override fun load(canvasId: CanvasId): InkCanvasData? = null
+            override fun save(canvas: InkCanvasData, markDirty: Boolean) {
+                failWith?.let { throw it }
+                saved.add(canvas)
+            }
+            override fun delete(canvasId: CanvasId) = Unit
+        }
+        val errors = mutableListOf<String>()
+        val dispatcher = QueuedTestDispatcher()
+        val saver = CoalescedCanvasSaver(
+            store = store,
+            onSaveError = { errors.add(it) },
+            dispatcher = dispatcher,
+        )
+        try {
+            fun snapshot(ts: Long) = InkCanvasData(
+                canvasId = CanvasId("c-save"),
+                logicalWidth = 1000f,
+                logicalHeight = 700f,
+                background = PaperBackground.GRID,
+                strokes = emptyList(),
+                updatedAtEpochMs = ts,
+            )
+
+            // Enqueue 3 rapid commits before worker runs -> coalesced to only the latest snapshot
+            saver.enqueue(snapshot(1L))
+            saver.enqueue(snapshot(2L))
+            saver.enqueue(snapshot(3L))
+            assertTrue(saved.isEmpty())
+
+            dispatcher.runAll()
+            assertEquals(listOf(3L), saved.map { it.updatedAtEpochMs })
+
+            // flushPending writes latest snapshot synchronously without waiting for dispatcher
+            saver.enqueue(snapshot(4L))
+            saver.enqueue(snapshot(5L))
+            saver.flushPending()
+            assertEquals(listOf(3L, 5L), saved.map { it.updatedAtEpochMs })
+
+            // Subsequent worker drain must not duplicate already-flushed snapshot
+            dispatcher.runAll()
+            assertEquals(listOf(3L, 5L), saved.map { it.updatedAtEpochMs })
+
+            // Exceptions from store.save are caught and forwarded to onSaveError without throwing
+            failWith = IllegalStateException("disk full")
+            saver.enqueue(snapshot(6L))
+            saver.flushPending()
+            assertEquals(listOf("disk full"), errors)
+        } finally {
+            saver.close()
+        }
+    }
+
+    @Test
     fun `SurfaceViewport converts window coordinates to logical canvas coords with zoom pan and scroll offset`() {
         // Focus mode with zoom = 2.0x and pan = (80, -40) inside a canvas starting at window (0, 64)
         val focusViewport = SurfaceViewport(
@@ -368,5 +460,19 @@ class InkInteractionPolicyAndRegistryTest {
             abs(expected - actual) <= tolerance,
             "Expected $expected ± $tolerance but got $actual",
         )
+    }
+
+    private class QueuedTestDispatcher : CoroutineDispatcher() {
+        private val queue = ArrayDeque<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.addLast(block)
+        }
+
+        fun runAll() {
+            while (queue.isNotEmpty()) {
+                queue.removeFirst().run()
+            }
+        }
     }
 }

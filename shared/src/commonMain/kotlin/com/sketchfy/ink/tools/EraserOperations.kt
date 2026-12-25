@@ -25,10 +25,7 @@ fun findHitStrokes(
     if (strokes.isEmpty()) return emptyList()
     val safeRadius = radius.coerceAtLeast(0f)
     return strokes.mapNotNull { stroke ->
-        if (stroke.points.isNotEmpty() &&
-            StrokeGeometry.boundingBox(stroke).contains(x, y, margin = safeRadius) &&
-            StrokeGeometry.hitTestStroke(stroke, x, y, safeRadius)
-        ) {
+        if (StrokeGeometry.hitTestStroke(stroke, x, y, safeRadius)) {
             stroke.id
         } else {
             null
@@ -56,19 +53,17 @@ fun eraseArea(
 
     for (stroke in strokes) {
         if (stroke.points.isEmpty()) continue
-        if (!StrokeGeometry.boundingBox(stroke).contains(x, y, margin = safeRadius)) continue
-        if (!StrokeGeometry.hitTestStroke(stroke, x, y, safeRadius)) continue
+        val split = StrokeGeometry.splitStrokeByEraser(
+            stroke = stroke,
+            eraserX = x,
+            eraserY = y,
+            eraserRadius = safeRadius,
+            newStrokeId = newStrokeId,
+        )
+        if (split.size == 1 && split[0] === stroke) continue
 
         removed.add(stroke)
-        added.addAll(
-            StrokeGeometry.splitStrokeByEraser(
-                stroke = stroke,
-                eraserX = x,
-                eraserY = y,
-                eraserRadius = safeRadius,
-                newStrokeId = newStrokeId,
-            ),
-        )
+        added.addAll(split)
     }
 
     return AreaEraseDiff(removed = removed, added = added)

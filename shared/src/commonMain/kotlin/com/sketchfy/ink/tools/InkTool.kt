@@ -41,6 +41,7 @@ interface InkToolContext {
     val smoothing: Float
     val eraserRadius: Float
     val selectedStrokeIds: Set<StrokeId>
+    val deferPreviewPublish: Boolean get() = false
 
     fun nextStrokeId(): StrokeId
     fun setLiveCanvas(canvas: InkCanvasData)
@@ -60,6 +61,8 @@ interface InkTool {
     )
 
     fun cancel(context: InkToolContext)
+
+    fun flushPreview(context: InkToolContext) {}
 }
 
 abstract class BaseDrawingTool(
@@ -70,6 +73,7 @@ abstract class BaseDrawingTool(
     private var activeColorArgb: Int = 0
     private var activeBaseWidth: Float = 0f
     private var downTimestampUs: Long = 0L
+    private var previewDirty: Boolean = false
     private val points = mutableListOf<StrokePoint>()
 
     protected abstract fun colorFor(context: InkToolContext): Int
@@ -89,13 +93,23 @@ abstract class BaseDrawingTool(
                 downTimestampUs = sample.timestampUs
                 points.clear()
                 points.add(StrokePoint(canvasX, canvasY, sample.pressure, 0))
-                context.setActiveStroke(buildStroke(points.toList()))
+                if (context.deferPreviewPublish) {
+                    previewDirty = true
+                } else {
+                    previewDirty = false
+                    context.setActiveStroke(buildStroke(points.toList()))
+                }
             }
 
             StylusAction.MOVE -> {
                 if (activeStrokeId == null) return
                 points.add(StrokePoint(canvasX, canvasY, sample.pressure, timeOffsetMs(sample.timestampUs)))
-                context.setActiveStroke(buildStroke(points.toList()))
+                if (context.deferPreviewPublish) {
+                    previewDirty = true
+                } else {
+                    previewDirty = false
+                    context.setActiveStroke(buildStroke(points.toList()))
+                }
             }
 
             StylusAction.UP -> {
@@ -141,6 +155,13 @@ abstract class BaseDrawingTool(
         }
     }
 
+    override fun flushPreview(context: InkToolContext) {
+        if (previewDirty && activeStrokeId != null) {
+            previewDirty = false
+            context.setActiveStroke(buildStroke(points.toList()))
+        }
+    }
+
     private fun buildStroke(currentPoints: List<StrokePoint>): Stroke = Stroke(
         id = requireNotNull(activeStrokeId),
         tool = strokeTool,
@@ -154,6 +175,7 @@ abstract class BaseDrawingTool(
 
     private fun reset() {
         activeStrokeId = null
+        previewDirty = false
         points.clear()
     }
 }
@@ -318,6 +340,7 @@ class LassoTool : InkTool {
 
     private var mode = Mode.IDLE
     private val polygon = mutableListOf<Pair<Float, Float>>()
+    private var previewDirty: Boolean = false
     private var preDragCanvas: InkCanvasData? = null
     private var draggingIds: Set<StrokeId> = emptySet()
     private var dragStartX = 0f
@@ -343,14 +366,24 @@ class LassoTool : InkTool {
                     polygon.clear()
                     polygon.add(canvasX to canvasY)
                     context.setSelectedStrokeIds(emptySet())
-                    context.setLassoPolygon(polygon.toList())
+                    if (context.deferPreviewPublish) {
+                        previewDirty = true
+                    } else {
+                        previewDirty = false
+                        context.setLassoPolygon(polygon.toList())
+                    }
                 }
             }
 
             StylusAction.MOVE -> when (mode) {
                 Mode.DRAWING_LASSO -> {
                     polygon.add(canvasX to canvasY)
-                    context.setLassoPolygon(polygon.toList())
+                    if (context.deferPreviewPublish) {
+                        previewDirty = true
+                    } else {
+                        previewDirty = false
+                        context.setLassoPolygon(polygon.toList())
+                    }
                 }
 
                 Mode.DRAGGING_SELECTION -> {
@@ -372,6 +405,7 @@ class LassoTool : InkTool {
                     }
                     val selected = selectStrokesInLasso(context.canvas.strokes, polygon)
                     polygon.clear()
+                    previewDirty = false
                     mode = Mode.IDLE
                     context.setLassoPolygon(emptyList())
                     context.setSelectedStrokeIds(selected)
@@ -403,6 +437,7 @@ class LassoTool : InkTool {
         when (mode) {
             Mode.DRAWING_LASSO -> {
                 polygon.clear()
+                previewDirty = false
                 mode = Mode.IDLE
                 context.setLassoPolygon(emptyList())
             }
@@ -416,6 +451,13 @@ class LassoTool : InkTool {
             }
 
             Mode.IDLE -> Unit
+        }
+    }
+
+    override fun flushPreview(context: InkToolContext) {
+        if (previewDirty && mode == Mode.DRAWING_LASSO) {
+            previewDirty = false
+            context.setLassoPolygon(polygon.toList())
         }
     }
 
@@ -483,7 +525,9 @@ class VerticalSpaceTool : InkTool {
                 val result = computeClampedVerticalShift(base, anchorDividerY, canvasY - anchorDividerY)
                 preDragCanvas = null
                 context.setVerticalDividerY(null)
-                if (result.appliedDeltaY != 0f) {
+                val hasEffect = (result.affectedIds.isNotEmpty() && result.appliedDeltaY != 0f) ||
+                    result.newLogicalHeight != base.logicalHeight
+                if (hasEffect) {
                     context.commit(
                         ShiftVerticalSpace(
                             affectedIds = result.affectedIds,

@@ -27,11 +27,13 @@ import com.sketchfy.domain.model.StrokeTool
 import com.sketchfy.ink.geometry.RectF
 import com.sketchfy.ink.geometry.StrokeGeometry
 import com.sketchfy.ui.theme.CatppuccinMocha
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
 const val DEFAULT_BAND_HEIGHT: Float = 512f
+const val DEFAULT_MAX_CACHED_BANDS: Int = 10
 const val MAX_BAND_BITMAP_PX: Int = 2048
 const val HIGHLIGHTER_ALPHA: Float = 0.32f
 
@@ -149,9 +151,13 @@ private fun bandLogicalHeight(bandIndex: Int, logicalHeight: Float, bandHeight: 
  * Invalidates only bands touched by changed strokes, or all bands when paper background,
  * logical width, or quantized render scale changes.
  */
-class InkBandCache(val bandHeight: Float = DEFAULT_BAND_HEIGHT) {
+class InkBandCache(
+    val bandHeight: Float = DEFAULT_BAND_HEIGHT,
+    val maxCachedBands: Int = DEFAULT_MAX_CACHED_BANDS,
+) {
     init {
         require(bandHeight > 0f) { "bandHeight must be positive, got $bandHeight" }
+        require(maxCachedBands > 0) { "maxCachedBands must be positive, got $maxCachedBands" }
     }
 
     private data class CachedBand(
@@ -317,8 +323,30 @@ class InkBandCache(val bandHeight: Float = DEFAULT_BAND_HEIGHT) {
             }
         }
 
-        bands[bandIndex] = CachedBand(bitmap = bitmap, logicalHeight = currentBandHeight)
+        putCachedBand(bandIndex = bandIndex, bitmap = bitmap, logicalHeight = currentBandHeight)
         return bitmap
+    }
+
+    internal fun putCachedBand(bandIndex: Int, bitmap: ImageBitmap, logicalHeight: Float) {
+        bands[bandIndex] = CachedBand(bitmap = bitmap, logicalHeight = logicalHeight)
+        evictExcessBands(anchorBandIndex = bandIndex)
+    }
+
+    internal fun evictExcessBands(anchorBandIndex: Int) {
+        while (bands.size > maxCachedBands) {
+            var farthestIndex: Int? = null
+            var maxDistance = -1
+            for (index in bands.keys) {
+                if (index == anchorBandIndex) continue
+                val distance = abs(index - anchorBandIndex)
+                if (distance > maxDistance) {
+                    maxDistance = distance
+                    farthestIndex = index
+                }
+            }
+            val toRemove = farthestIndex ?: break
+            bands.remove(toRemove)
+        }
     }
 }
 

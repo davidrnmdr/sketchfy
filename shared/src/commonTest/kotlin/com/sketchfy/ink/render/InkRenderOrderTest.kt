@@ -1,5 +1,9 @@
 package com.sketchfy.ink.render
 
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.colorspace.ColorSpace
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.InkCanvasData
 import com.sketchfy.domain.model.PaperBackground
@@ -11,6 +15,7 @@ import com.sketchfy.ink.geometry.RectF
 import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class InkRenderOrderTest {
@@ -164,6 +169,54 @@ class InkRenderOrderTest {
         assertTrue(pixelWidth <= MAX_BAND_BITMAP_PX, "Expected width <= $MAX_BAND_BITMAP_PX, got $pixelWidth")
         assertTrue(pixelHeight <= MAX_BAND_BITMAP_PX, "Expected height <= $MAX_BAND_BITMAP_PX, got $pixelHeight")
         assertTrue(effectiveScale > 0f)
+    }
+
+    @Test
+    fun `InkBandCache evicts farthest bands beyond maxCachedBands retention cap`() {
+        val cache = InkBandCache(bandHeight = 512f, maxCachedBands = 3)
+        val stubBitmap = FakeImageBitmap()
+
+        for (band in 0..5) {
+            cache.putCachedBand(bandIndex = band, bitmap = stubBitmap, logicalHeight = 512f)
+            assertTrue(
+                cache.cachedBandCount() <= 3,
+                "Cache size ${cache.cachedBandCount()} exceeded cap 3 after inserting band $band",
+            )
+        }
+
+        assertEquals(3, cache.cachedBandCount())
+        assertTrue(cache.hasCachedBand(5))
+        assertTrue(cache.hasCachedBand(4))
+        assertTrue(cache.hasCachedBand(3))
+        assertFalse(cache.hasCachedBand(0))
+        assertFalse(cache.hasCachedBand(1))
+        assertFalse(cache.hasCachedBand(2))
+
+        // Jumping back to band 0 evicts the farthest cached band (5)
+        cache.putCachedBand(bandIndex = 0, bitmap = stubBitmap, logicalHeight = 512f)
+        assertEquals(3, cache.cachedBandCount())
+        assertTrue(cache.hasCachedBand(0))
+        assertTrue(cache.hasCachedBand(3))
+        assertTrue(cache.hasCachedBand(4))
+        assertFalse(cache.hasCachedBand(5))
+    }
+
+    private class FakeImageBitmap : ImageBitmap {
+        override val width: Int = 1
+        override val height: Int = 1
+        override val config: ImageBitmapConfig = ImageBitmapConfig.Argb8888
+        override val colorSpace: ColorSpace = ColorSpaces.Srgb
+        override val hasAlpha: Boolean = true
+        override fun readPixels(
+            buffer: IntArray,
+            startX: Int,
+            startY: Int,
+            width: Int,
+            height: Int,
+            bufferOffset: Int,
+            stride: Int,
+        ) = Unit
+        override fun prepareToDraw() = Unit
     }
 
     private fun stroke(id: String, tool: StrokeTool, y: Float): Stroke = Stroke(

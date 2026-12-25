@@ -68,6 +68,7 @@ class InkSurfaceRegistry {
 
     @Volatile
     private var snapshot: Snapshot = Snapshot()
+    private val writeLock = PlatformLock()
 
     val focusedCanvasId: CanvasId?
         get() = snapshot.focusedCanvasId
@@ -79,7 +80,7 @@ class InkSurfaceRegistry {
         canvasId: CanvasId,
         viewport: SurfaceViewport,
         layer: SurfaceLayer = SurfaceLayer.INLINE,
-    ) {
+    ) = writeLock.withLock {
         val current = snapshot
         snapshot = when (layer) {
             SurfaceLayer.INLINE -> current.copy(
@@ -94,7 +95,7 @@ class InkSurfaceRegistry {
     fun unregisterSurface(
         canvasId: CanvasId,
         layer: SurfaceLayer = SurfaceLayer.INLINE,
-    ) {
+    ) = writeLock.withLock {
         val current = snapshot
         snapshot = when (layer) {
             SurfaceLayer.INLINE -> if (canvasId in current.inlineSurfaces) {
@@ -110,15 +111,15 @@ class InkSurfaceRegistry {
         }
     }
 
-    fun setFocusedCanvas(canvasId: CanvasId?) {
+    fun setFocusedCanvas(canvasId: CanvasId?) = writeLock.withLock {
         val current = snapshot
-        if (current.focusedCanvasId == canvasId) return
+        if (current.focusedCanvasId == canvasId) return@withLock
         snapshot = current.copy(focusedCanvasId = canvasId)
     }
 
-    fun setBlockedByModal(blocked: Boolean) {
+    fun setBlockedByModal(blocked: Boolean) = writeLock.withLock {
         val current = snapshot
-        if (current.isBlockedByModal == blocked) return
+        if (current.isBlockedByModal == blocked) return@withLock
         snapshot = current.copy(isBlockedByModal = blocked)
     }
 
@@ -201,8 +202,8 @@ class SurfaceGestureLatch(
                     } else {
                         fallbackViewport?.contains(sample.xPx, sample.yPx) == true
                     }
-                    if (wasLatched && !matches) {
-                        if (accepted == null) accepted = ArrayList(samples.size)
+                    if (wasLatched) {
+                        if (accepted == null) accepted = ArrayList(samples.size + 1)
                         accepted.add(sample.copy(action = StylusAction.CANCEL))
                     }
                     isLatched = matches

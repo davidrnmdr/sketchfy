@@ -315,6 +315,12 @@ private fun SketchfyDesktopShell(
                                                 ),
                                             )
                                         },
+                                        onInteract = {
+                                            controller.dispatchEditorAction(EditorAction.FocusBlock(null))
+                                        },
+                                        onSaveError = { message ->
+                                            controller.showToast("Failed to save ink canvas: $message")
+                                        },
                                         surfaceRegistry = surfaceRegistry,
                                         refreshKey = canvasRevisions[block.canvasId] ?: 0,
                                         clockMs = System::currentTimeMillis,
@@ -354,6 +360,9 @@ private fun SketchfyDesktopShell(
                             background = background,
                         ),
                     )
+                },
+                onSaveError = { message ->
+                    controller.showToast("Failed to save ink canvas: $message")
                 },
                 surfaceRegistry = surfaceRegistry,
                 isFocusActive = !isBlockedByModal,

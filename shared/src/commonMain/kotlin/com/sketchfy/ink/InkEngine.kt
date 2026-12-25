@@ -81,6 +81,7 @@ class InkEngine(
     private var isPanning: Boolean = false
     private var lastPanX: Float = 0f
     private var lastPanY: Float = 0f
+    private var inBatch: Boolean = false
 
     private val toolContext = object : InkToolContext {
         override val canvas: InkCanvasData get() = _state.value.canvas
@@ -91,6 +92,7 @@ class InkEngine(
         override val smoothing: Float get() = _state.value.smoothing
         override val eraserRadius: Float get() = this@InkEngine.eraserRadius
         override val selectedStrokeIds: Set<StrokeId> get() = _state.value.selectedStrokeIds
+        override val deferPreviewPublish: Boolean get() = inBatch
 
         override fun nextStrokeId(): StrokeId = newStrokeId()
 
@@ -123,8 +125,15 @@ class InkEngine(
         samples: List<StylusSample>,
         toCanvasCoords: (Float, Float) -> Pair<Float, Float>,
     ) {
-        for (sample in samples) {
-            handleSample(sample, toCanvasCoords)
+        if (samples.isEmpty()) return
+        inBatch = true
+        try {
+            for (sample in samples) {
+                handleSample(sample, toCanvasCoords)
+            }
+        } finally {
+            inBatch = false
+            (overrideTool ?: activeToolStrategy()).flushPreview(toolContext)
         }
     }
 
@@ -226,6 +235,7 @@ class InkEngine(
     ) {
         when (sample.action) {
             StylusAction.DOWN -> {
+                cancelActiveGesture()
                 val current = _state.value
                 val useStrokeEraserOverride = sample.isEraserTip ||
                     (sample.isBarrelPressed && current.barrelAction == BarrelAction.STROKE_ERASER)

@@ -21,20 +21,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.drawscope.translate
@@ -123,6 +121,13 @@ fun fitFocusCamera(
     )
 }
 
+private class FocusLayoutRef {
+    var viewport: SurfaceViewport? = null
+    var origin: Offset = Offset.Zero
+    var size: Size = Size.Zero
+    var initializedCamera: Boolean = false
+}
+
 @Composable
 fun InkFocusOverlay(
     canvasId: CanvasId,
@@ -131,22 +136,35 @@ fun InkFocusOverlay(
     policy: InkInteractionPolicy,
     onClose: () -> Unit,
     onCanvasMetadataChanged: (logicalHeight: Float, background: PaperBackground) -> Unit = { _, _ -> },
+    onSaveError: (String) -> Unit = {},
     surfaceRegistry: InkSurfaceRegistry? = null,
     isFocusActive: Boolean = true,
     clockMs: (() -> Long)? = null,
 ) {
     val latestOnClose by rememberUpdatedState(onClose)
     val latestOnMetadataChanged by rememberUpdatedState(onCanvasMetadataChanged)
+    val latestOnSaveError by rememberUpdatedState(onSaveError)
     val latestIsFocusActive by rememberUpdatedState(isFocusActive)
 
     val cameraState = remember(canvasId) { mutableStateOf(FocusCameraState()) }
-    var initializedCamera by remember(canvasId) { mutableStateOf(false) }
-    var canvasBounds by remember(canvasId) { mutableStateOf<Rect?>(null) }
-    var canvasOrigin by remember(canvasId) { mutableStateOf(Offset.Zero) }
-    var viewportSizePx by remember(canvasId) { mutableStateOf(Size.Zero) }
+    val zoomPercentState = remember(canvasId) {
+        derivedStateOf { (cameraState.value.scale * 100f).roundToInt() }
+    }
+    val layoutRef = remember(canvasId) { FocusLayoutRef() }
+
+    val saver = remember(canvasId, store) {
+        CoalescedCanvasSaver(
+            store = store,
+            onSaveError = { latestOnSaveError(it) },
+        )
+    }
 
     val engine = remember(canvasId, store) {
-        val loaded = store.load(canvasId) ?: InkCanvasData(
+        val loaded = try {
+            store.load(canvasId)
+        } catch (_: Exception) {
+            null
+        } ?: InkCanvasData(
             canvasId = canvasId,
             logicalWidth = DEFAULT_LOGICAL_WIDTH,
             logicalHeight = DEFAULT_LOGICAL_HEIGHT,
@@ -154,11 +172,17 @@ fun InkFocusOverlay(
             strokes = emptyList(),
             updatedAtEpochMs = 0L,
         )
+        var lastNotifiedHeight = loaded.logicalHeight
+        var lastNotifiedBackground = loaded.background
         InkEngine(
             initial = loaded,
             onCommit = { updated ->
-                store.save(updated)
-                latestOnMetadataChanged(updated.logicalHeight, updated.background)
+                saver.enqueue(updated)
+                if (updated.logicalHeight != lastNotifiedHeight || updated.background != lastNotifiedBackground) {
+                    lastNotifiedHeight = updated.logicalHeight
+                    lastNotifiedBackground = updated.background
+                    latestOnMetadataChanged(updated.logicalHeight, updated.background)
+                }
             },
             onPanDelta = { dx, dy ->
                 val cur = cameraState.value
@@ -175,44 +199,42 @@ fun InkFocusOverlay(
     }
     val focusRequester = remember(canvasId) { FocusRequester() }
 
-    val currentViewport: SurfaceViewport? = canvasBounds?.let { bounds ->
-        val cam = cameraState.value
-        SurfaceViewport(
-            leftPx = bounds.left,
-            topPx = bounds.top,
-            rightPx = bounds.right,
-            bottomPx = bounds.bottom,
-            scale = cam.scale,
-            panX = cam.panX,
-            panY = cam.panY,
-            originXPx = canvasOrigin.x,
-            originYPx = canvasOrigin.y,
-        )
+    val handleClose: () -> Unit = {
+        saver.flushPending()
+        latestOnClose()
     }
-    val latestViewport = rememberUpdatedState(currentViewport)
 
-    DisposableEffect(surfaceRegistry, canvasId) {
+    DisposableEffect(surfaceRegistry, canvasId, policy.acceptsStylusDrawing) {
         surfaceRegistry?.setFocusedCanvas(canvasId)
+        val existingViewport = layoutRef.viewport
+        if (existingViewport != null) {
+            if (policy.acceptsStylusDrawing) {
+                surfaceRegistry?.registerSurface(
+                    canvasId = canvasId,
+                    viewport = existingViewport,
+                    layer = SurfaceLayer.FOCUS,
+                )
+            } else {
+                surfaceRegistry?.unregisterSurface(canvasId, SurfaceLayer.FOCUS)
+            }
+        }
         onDispose {
             surfaceRegistry?.unregisterSurface(canvasId, SurfaceLayer.FOCUS)
             if (surfaceRegistry?.focusedCanvasId == canvasId) {
                 surfaceRegistry.setFocusedCanvas(null)
             }
+        }
+    }
+
+    DisposableEffect(bandCache) {
+        onDispose {
             bandCache.clear()
         }
     }
 
-    SideEffect {
-        if (surfaceRegistry != null && currentViewport != null) {
-            if (policy.acceptsStylusDrawing) {
-                surfaceRegistry.registerSurface(
-                    canvasId = canvasId,
-                    viewport = currentViewport,
-                    layer = SurfaceLayer.FOCUS,
-                )
-            } else {
-                surfaceRegistry.unregisterSurface(canvasId, SurfaceLayer.FOCUS)
-            }
+    DisposableEffect(saver) {
+        onDispose {
+            saver.close()
         }
     }
 
@@ -226,7 +248,7 @@ fun InkFocusOverlay(
         gestureLatch.reset()
         if (stylusSource == null || !policy.acceptsStylusDrawing) return@LaunchedEffect
         stylusSource.samples.collect { batch ->
-            val viewport = latestViewport.value ?: return@collect
+            val viewport = layoutRef.viewport ?: return@collect
             val filtered = gestureLatch.filterForSurface(
                 samples = batch,
                 registry = surfaceRegistry,
@@ -238,7 +260,7 @@ fun InkFocusOverlay(
                 }
                 engine.onStylusSamples(filtered) { xPx, yPx ->
                     val cam = cameraState.value
-                    val origin = canvasOrigin
+                    val origin = layoutRef.origin
                     val safeScale = if (cam.scale.isFinite() && cam.scale > 0f) cam.scale else 1f
                     ((xPx - origin.x - cam.panX) / safeScale) to
                         ((yPx - origin.y - cam.panY) / safeScale)
@@ -248,8 +270,8 @@ fun InkFocusOverlay(
     }
 
     val zoomByButton: (Float) -> Unit = { multiplier ->
-        val centerX = viewportSizePx.width * 0.5f
-        val centerY = viewportSizePx.height * 0.5f
+        val centerX = layoutRef.size.width * 0.5f
+        val centerY = layoutRef.size.height * 0.5f
         cameraState.value = zoomAroundFocalPoint(
             camera = cameraState.value,
             zoomMultiplier = multiplier,
@@ -260,10 +282,12 @@ fun InkFocusOverlay(
 
     val resetCamera: () -> Unit = {
         cameraState.value = fitFocusCamera(
-            viewportWidthPx = viewportSizePx.width,
-            logicalWidth = engineState.canvas.logicalWidth,
+            viewportWidthPx = layoutRef.size.width,
+            logicalWidth = engine.state.value.canvas.logicalWidth,
         )
     }
+
+    val closeLabel = if (policy.readOnly) "Close" else "Close (Esc)"
 
     Column(
         modifier = Modifier
@@ -281,12 +305,12 @@ fun InkFocusOverlay(
                 val primaryMod = event.isCtrlPressed || event.isMetaPressed
                 when {
                     event.key == Key.Escape -> {
-                        latestOnClose()
+                        handleClose()
                         true
                     }
                     !policy.readOnly &&
                         (event.key == Key.Delete || event.key == Key.Backspace) &&
-                        engineState.selectedStrokeIds.isNotEmpty() -> {
+                        engine.state.value.selectedStrokeIds.isNotEmpty() -> {
                         engine.deleteSelectedStrokes()
                         true
                     }
@@ -321,11 +345,12 @@ fun InkFocusOverlay(
                 onAddSpace = { engine.addVerticalSpace() },
                 trailingContent = {
                     FocusZoomAndCloseControls(
-                        scale = cameraState.value.scale,
+                        zoomPercentProvider = { zoomPercentState.value },
+                        closeLabel = closeLabel,
                         onZoomOut = { zoomByButton(1f / FOCUS_ZOOM_STEP_FACTOR) },
                         onResetZoom = resetCamera,
                         onZoomIn = { zoomByButton(FOCUS_ZOOM_STEP_FACTOR) },
-                        onClose = latestOnClose,
+                        onClose = handleClose,
                     )
                 },
             )
@@ -346,11 +371,12 @@ fun InkFocusOverlay(
                 )
                 Spacer(modifier = Modifier.weight(1f))
                 FocusZoomAndCloseControls(
-                    scale = cameraState.value.scale,
+                    zoomPercentProvider = { zoomPercentState.value },
+                    closeLabel = closeLabel,
                     onZoomOut = { zoomByButton(1f / FOCUS_ZOOM_STEP_FACTOR) },
                     onResetZoom = resetCamera,
                     onZoomIn = { zoomByButton(FOCUS_ZOOM_STEP_FACTOR) },
-                    onClose = latestOnClose,
+                    onClose = handleClose,
                 )
             }
         }
@@ -472,18 +498,38 @@ fun InkFocusOverlay(
                     .onGloballyPositioned { coords ->
                         val bounds = coords.boundsInWindow()
                         val origin = coords.positionInWindow()
-                        canvasBounds = bounds
-                        canvasOrigin = origin
                         val newSize = Size(
                             coords.size.width.toFloat(),
                             coords.size.height.toFloat(),
                         )
-                        viewportSizePx = newSize
-                        if (!initializedCamera && newSize.width > 0f) {
-                            initializedCamera = true
+                        val viewport = SurfaceViewport(
+                            leftPx = bounds.left,
+                            topPx = bounds.top,
+                            rightPx = bounds.right,
+                            bottomPx = bounds.bottom,
+                            scale = 1f,
+                            panX = 0f,
+                            panY = 0f,
+                            originXPx = origin.x,
+                            originYPx = origin.y,
+                        )
+                        layoutRef.viewport = viewport
+                        layoutRef.origin = origin
+                        layoutRef.size = newSize
+                        if (policy.acceptsStylusDrawing) {
+                            surfaceRegistry?.registerSurface(
+                                canvasId = canvasId,
+                                viewport = viewport,
+                                layer = SurfaceLayer.FOCUS,
+                            )
+                        } else {
+                            surfaceRegistry?.unregisterSurface(canvasId, SurfaceLayer.FOCUS)
+                        }
+                        if (!layoutRef.initializedCamera && newSize.width > 0f) {
+                            layoutRef.initializedCamera = true
                             cameraState.value = fitFocusCamera(
                                 viewportWidthPx = newSize.width,
-                                logicalWidth = engineState.canvas.logicalWidth,
+                                logicalWidth = engine.state.value.canvas.logicalWidth,
                             )
                         }
                     }
@@ -525,7 +571,8 @@ fun InkFocusOverlay(
 
 @Composable
 private fun FocusZoomAndCloseControls(
-    scale: Float,
+    zoomPercentProvider: () -> Int,
+    closeLabel: String,
     onZoomOut: () -> Unit,
     onResetZoom: () -> Unit,
     onZoomIn: () -> Unit,
@@ -537,12 +584,12 @@ private fun FocusZoomAndCloseControls(
     ) {
         ToolbarPillButton(label = "-", onClick = onZoomOut)
         ToolbarPillButton(
-            label = "${(scale * 100f).roundToInt()}%",
+            label = "${zoomPercentProvider()}%",
             onClick = onResetZoom,
         )
         ToolbarPillButton(label = "+", onClick = onZoomIn)
         ToolbarPillButton(
-            label = "Close (Esc)",
+            label = closeLabel,
             accent = CatppuccinMocha.Mauve,
             onClick = onClose,
         )
