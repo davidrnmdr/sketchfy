@@ -198,18 +198,15 @@ class StrokeEraserTool : InkTool {
                 }
             }
 
-            StylusAction.CANCEL -> {
-                if (preDragCanvas != null) {
-                    finishDrag(context)
-                }
-            }
+            StylusAction.CANCEL -> cancel(context)
         }
     }
 
     override fun cancel(context: InkToolContext) {
-        if (preDragCanvas != null) {
-            finishDrag(context)
-        }
+        val base = preDragCanvas ?: return
+        preDragCanvas = null
+        removedOriginals.clear()
+        context.setLiveCanvas(base)
     }
 
     private fun eraseAt(x: Float, y: Float, context: InkToolContext) {
@@ -272,18 +269,16 @@ class AreaEraserTool : InkTool {
                 }
             }
 
-            StylusAction.CANCEL -> {
-                if (preDragCanvas != null) {
-                    finishDrag(context)
-                }
-            }
+            StylusAction.CANCEL -> cancel(context)
         }
     }
 
     override fun cancel(context: InkToolContext) {
-        if (preDragCanvas != null) {
-            finishDrag(context)
-        }
+        val base = preDragCanvas ?: return
+        preDragCanvas = null
+        removedOriginals.clear()
+        createdStrokes.clear()
+        context.setLiveCanvas(base)
     }
 
     private fun eraseAt(x: Float, y: Float, context: InkToolContext) {

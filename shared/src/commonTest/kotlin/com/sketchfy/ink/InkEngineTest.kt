@@ -496,6 +496,116 @@ class InkEngineTest {
         assertNull(stack.undo())
     }
 
+    @Test
+    fun cancelDuringStrokeAndAreaEraserDragsRevertsLivePreviewWithoutCommit() {
+        val original = Stroke(
+            id = StrokeId("orig-cancel"),
+            tool = StrokeTool.PEN,
+            colorArgb = 0xFFCDD6F4.toInt(),
+            baseWidth = 2.4f,
+            points = (0 until 10).map { i ->
+                StrokePoint(x = 100f + i * 20f, y = 100f, pressure = 0.5f, timeOffsetMs = i * 10)
+            },
+        )
+        val commits = mutableListOf<InkCanvasData>()
+        val engine = InkEngine(
+            initial = emptyCanvas(strokes = listOf(original)),
+            onCommit = { commits.add(it) },
+        )
+
+        // Stroke eraser CANCEL reverts live erase
+        engine.setTool(ActiveToolKind.STROKE_ERASER)
+        engine.onStylusSamples(
+            listOf(
+                sample(180f, 100f, StylusAction.DOWN, timeUs = 0L),
+            ),
+            identityCoords,
+        )
+        assertTrue(engine.state.value.canvas.strokes.isEmpty(), "Live preview should hide erased stroke")
+        engine.onStylusSamples(
+            listOf(
+                sample(180f, 100f, StylusAction.CANCEL, timeUs = 10_000L),
+            ),
+            identityCoords,
+        )
+        assertEquals(listOf(original), engine.state.value.canvas.strokes)
+        assertFalse(engine.state.value.canUndo)
+        assertTrue(commits.isEmpty())
+
+        // Area eraser CANCEL reverts live split
+        engine.setTool(ActiveToolKind.AREA_ERASER)
+        engine.onStylusSamples(
+            listOf(
+                sample(180f, 100f, StylusAction.DOWN, timeUs = 20_000L),
+            ),
+            identityCoords,
+        )
+        assertEquals(2, engine.state.value.canvas.strokes.size, "Live preview should show split sub-strokes")
+        engine.onStylusSamples(
+            listOf(
+                sample(180f, 100f, StylusAction.CANCEL, timeUs = 30_000L),
+            ),
+            identityCoords,
+        )
+        assertEquals(listOf(original), engine.state.value.canvas.strokes)
+        assertFalse(engine.state.value.canUndo)
+        assertTrue(commits.isEmpty())
+    }
+
+    @Test
+    fun undoAndSetToolMidGestureCancelInFlightPreviewAndBarrelOverrideCleanly() {
+        val commits = mutableListOf<InkCanvasData>()
+        val engine = InkEngine(
+            initial = emptyCanvas(logicalHeight = 700f),
+            onCommit = { commits.add(it) },
+        )
+
+        // Draw one committed stroke at y = 300
+        engine.onStylusSamples(
+            listOf(
+                sample(50f, 300f, StylusAction.DOWN, timeUs = 0L),
+                sample(150f, 300f, StylusAction.UP, timeUs = 10_000L),
+            ),
+            identityCoords,
+        )
+        val committedStroke = engine.state.value.canvas.strokes.single()
+        assertEquals(1, commits.size)
+
+        // Start a barrel-button stroke-eraser override mid-gesture (hides stroke in live preview)
+        engine.onStylusSamples(
+            listOf(
+                sample(100f, 300f, StylusAction.DOWN, isBarrelPressed = true, timeUs = 20_000L),
+            ),
+            identityCoords,
+        )
+        assertTrue(engine.state.value.canvas.strokes.isEmpty(), "Live barrel erase should preview removal")
+
+        // Calling setTool mid-override cancels the override and restores the stroke
+        engine.setTool(ActiveToolKind.VERTICAL_SPACE)
+        assertEquals(listOf(committedStroke), engine.state.value.canvas.strokes)
+        assertEquals(1, commits.size)
+
+        // Start a VerticalSpace live-preview drag (without UP)
+        engine.onStylusSamples(
+            listOf(
+                sample(100f, 200f, StylusAction.DOWN, timeUs = 30_000L),
+                sample(100f, 320f, StylusAction.MOVE, timeUs = 40_000L),
+            ),
+            identityCoords,
+        )
+        assertEquals(820f, engine.state.value.canvas.logicalHeight, 1e-3f)
+        assertNotNull(engine.state.value.verticalDividerY)
+
+        // Calling undo() mid-drag cancels the vertical space preview first, then cleanly undoes the drawn stroke
+        engine.undo()
+        assertNull(engine.state.value.verticalDividerY)
+        assertEquals(700f, engine.state.value.canvas.logicalHeight, 1e-3f)
+        assertTrue(engine.state.value.canvas.strokes.isEmpty())
+        assertFalse(engine.state.value.canUndo)
+        assertTrue(engine.state.value.canRedo)
+        assertEquals(2, commits.size)
+    }
+
     private fun emptyCanvas(
         logicalHeight: Float = 700f,
         background: PaperBackground = PaperBackground.GRID,

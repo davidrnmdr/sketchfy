@@ -129,18 +129,20 @@ class InkEngine(
     }
 
     fun undo() {
+        cancelActiveGesture()
         val command = history.undo() ?: return
         applySnapshot(command.revert(_state.value.canvas))
     }
 
     fun redo() {
+        cancelActiveGesture()
         val command = history.redo() ?: return
         applySnapshot(command.apply(_state.value.canvas))
     }
 
     fun setTool(tool: ActiveToolKind) {
+        cancelActiveGesture()
         if (_state.value.activeTool == tool) return
-        activeToolStrategy().cancel(toolContext)
         _state.update { current ->
             current.copy(
                 activeTool = tool,
@@ -183,12 +185,14 @@ class InkEngine(
     }
 
     fun setBackground(bg: PaperBackground) {
+        cancelActiveGesture()
         val current = _state.value.canvas
         if (current.background == bg) return
         commitCommand(ChangeBackground(previous = current.background, next = bg), current)
     }
 
     fun addVerticalSpace(delta: Float = AUTO_GROWTH_STEP) {
+        cancelActiveGesture()
         if (!delta.isFinite() || delta == 0f) return
         val current = _state.value.canvas
         val newHeight = (current.logicalHeight + delta).coerceAtLeast(MIN_CANVAS_HEIGHT)
@@ -200,6 +204,7 @@ class InkEngine(
     }
 
     fun deleteSelectedStrokes() {
+        cancelActiveGesture()
         val currentState = _state.value
         if (currentState.selectedStrokeIds.isEmpty()) return
         val toRemove = currentState.canvas.strokes.filter { it.id in currentState.selectedStrokeIds }
@@ -268,6 +273,13 @@ class InkEngine(
                 targetTool.onSample(sample, cx, cy, toolContext)
             }
         }
+    }
+
+    private fun cancelActiveGesture() {
+        val target = overrideTool ?: activeToolStrategy()
+        overrideTool = null
+        isPanning = false
+        target.cancel(toolContext)
     }
 
     private fun activeToolStrategy(): InkTool =
