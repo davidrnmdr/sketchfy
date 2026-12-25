@@ -1,6 +1,6 @@
 # Sketchfy Plan 2: Desktop Shell, Block Editor, LaTeX, Code, Links & Discoverability
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILLS: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task, and read/apply `clean-code`, `design-patterns`, `ponytail`, and `karpathy-guidelines` on every task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build Sketchfy's runnable Dark Mode Windows workspace and shared Compose Multiplatform block editor: nested **Note** tree sidebar, block-level edit/render toggle with native Skia LaTeX (`huarangmeng/latex`), syntax-highlighted **Code Blocks**, **Image Blocks**, stable-ID `[[Note#Section]]` links + **Backlinks**, `Ctrl+K` search, right-click/`+`/`/` menus, and the `?` Shortcuts & Commands panel.
 

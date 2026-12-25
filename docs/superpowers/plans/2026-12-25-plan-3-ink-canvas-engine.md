@@ -1,6 +1,6 @@
 # Sketchfy Plan 3: Dark-Paper Xournal++-Grade Ink Canvas Engine
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILLS: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task, and read/apply `clean-code`, `design-patterns`, `ponytail`, and `karpathy-guidelines` on every task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Implement Sketchfy's complete dark-paper **Ink Canvas** engine (Pen with 0% raw smoothing + optional smoothing slider, dark-paper Highlighter, Stroke & Precision/Area Erasers, Lasso select/move/delete, Vertical Space tool, per-canvas Undo/Redo, offscreen Skia band tile cache, inline fit-to-width + Focus/Expand zoom & pan mode) and plug it into `NoteEditorScreen`.
 

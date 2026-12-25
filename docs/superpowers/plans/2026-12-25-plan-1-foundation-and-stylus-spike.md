@@ -1,6 +1,6 @@
 # Sketchfy Plan 1: Foundation, Domain Core, SQLite & Windows Stylus Spike
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILLS: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task, and read/apply `clean-code`, `design-patterns`, `ponytail`, and `karpathy-guidelines` on every task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Stand up the Kotlin Multiplatform Gradle workspace, core domain models, SQLite (`SQLDelight`) persistence with `FTS5` search and link indexing, and a runnable Windows Dark Mode stylus spike proving 233 PPS `WM_POINTER` capture on the Zinnia Momentum MT100.
 
