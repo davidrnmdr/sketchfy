@@ -161,13 +161,17 @@ class InkBandCache(val bandHeight: Float = DEFAULT_BAND_HEIGHT) {
 
     private val bands = mutableMapOf<Int, CachedBand>()
     private var initialized: Boolean = false
+    private var lastStrokesRef: List<Stroke>? = null
     private var lastStrokesById: Map<StrokeId, Stroke> = emptyMap()
     private var lastBackground: PaperBackground? = null
     private var lastLogicalWidth: Float = -1f
+    private var lastLogicalHeight: Float = -1f
     private var lastEffectiveScale: Float = -1f
 
     /**
      * Synchronizes cache state against [canvas] and [renderScale], evicting only affected bands.
+     * Takes an O(1) zero-allocation fast path when [canvas.strokes] is the same list reference
+     * and paper dimensions/background/quantized scale are unchanged.
      * Returns the set of band indices invalidated by this sync.
      */
     fun sync(canvas: InkCanvasData, renderScale: Float): Set<Int> {
@@ -188,9 +192,19 @@ class InkBandCache(val bandHeight: Float = DEFAULT_BAND_HEIGHT) {
             initialized = true
             lastBackground = canvas.background
             lastLogicalWidth = canvas.logicalWidth
+            lastLogicalHeight = canvas.logicalHeight
             lastEffectiveScale = effectiveScale
+            lastStrokesRef = canvas.strokes
             lastStrokesById = canvas.strokes.associateBy { it.id }
             return (0..maxBand).toSet()
+        }
+
+        if (canvas.strokes === lastStrokesRef) {
+            if (canvas.logicalHeight == lastLogicalHeight) {
+                return emptySet()
+            }
+            lastLogicalHeight = canvas.logicalHeight
+            return pruneStaleBands(canvas.logicalHeight, maxBand)
         }
 
         val dirty = computeDirtyBands(lastStrokesById, canvas.strokes, bandHeight).toMutableSet()
@@ -198,20 +212,33 @@ class InkBandCache(val bandHeight: Float = DEFAULT_BAND_HEIGHT) {
             bands.remove(bandIndex)
         }
 
-        val staleIndices = bands.entries
-            .filter { (index, cached) ->
-                index > maxBand || cached.logicalHeight != bandLogicalHeight(index, canvas.logicalHeight, bandHeight)
-            }
-            .map { it.key }
-        for (index in staleIndices) {
-            bands.remove(index)
-            if (index <= maxBand) {
-                dirty.add(index)
-            }
+        if (canvas.logicalHeight != lastLogicalHeight) {
+            lastLogicalHeight = canvas.logicalHeight
+            dirty.addAll(pruneStaleBands(canvas.logicalHeight, maxBand))
         }
 
-        lastStrokesById = canvas.strokes.associateBy { it.id }
+        lastStrokesRef = canvas.strokes
+        if (dirty.isNotEmpty() || canvas.strokes.size != lastStrokesById.size) {
+            lastStrokesById = canvas.strokes.associateBy { it.id }
+        }
         return dirty
+    }
+
+    private fun pruneStaleBands(logicalHeight: Float, maxBand: Int): Set<Int> {
+        if (bands.isEmpty()) return emptySet()
+        var invalidated: MutableSet<Int>? = null
+        val iterator = bands.entries.iterator()
+        while (iterator.hasNext()) {
+            val (index, cached) = iterator.next()
+            if (index > maxBand || cached.logicalHeight != bandLogicalHeight(index, logicalHeight, bandHeight)) {
+                iterator.remove()
+                if (index <= maxBand) {
+                    if (invalidated == null) invalidated = mutableSetOf()
+                    invalidated.add(index)
+                }
+            }
+        }
+        return invalidated ?: emptySet()
     }
 
     fun hasCachedBand(bandIndex: Int): Boolean = bandIndex in bands
@@ -226,9 +253,11 @@ class InkBandCache(val bandHeight: Float = DEFAULT_BAND_HEIGHT) {
     fun clear() {
         bands.clear()
         initialized = false
+        lastStrokesRef = null
         lastStrokesById = emptyMap()
         lastBackground = null
         lastLogicalWidth = -1f
+        lastLogicalHeight = -1f
         lastEffectiveScale = -1f
     }
 

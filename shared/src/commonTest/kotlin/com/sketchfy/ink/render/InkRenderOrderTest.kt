@@ -126,6 +126,32 @@ class InkRenderOrderTest {
     }
 
     @Test
+    fun `InkBandCache sync fast path returns emptySet on unchanged canvas reference`() {
+        val cache = InkBandCache(bandHeight = 512f)
+        val strokes = listOf(
+            stroke("s0", StrokeTool.PEN, y = 100f),
+            stroke("s1", StrokeTool.PEN, y = 700f),
+        )
+        val canvas = InkCanvasData(
+            canvasId = CanvasId("c1"),
+            logicalWidth = 1000f,
+            logicalHeight = 1000f,
+            background = PaperBackground.GRID,
+            strokes = strokes,
+            updatedAtEpochMs = 1L,
+        )
+
+        assertEquals(setOf(0, 1), cache.sync(canvas, renderScale = 1f))
+
+        // Repeated syncs with identical canvas / strokes reference take O(1) fast path
+        assertEquals(emptySet(), cache.sync(canvas, renderScale = 1f))
+        assertEquals(emptySet(), cache.sync(canvas.copy(updatedAtEpochMs = 2L), renderScale = 1f))
+
+        // Shrinking height with same strokes reference stays clean for unaffected bands
+        assertEquals(emptySet(), cache.sync(canvas.copy(logicalHeight = 500f), renderScale = 1f))
+    }
+
+    @Test
     fun `effectiveBandScale caps offscreen bitmap width to safe maximum at 4x zoom`() {
         val effectiveScale = effectiveBandScale(
             logicalWidth = 1000f,
