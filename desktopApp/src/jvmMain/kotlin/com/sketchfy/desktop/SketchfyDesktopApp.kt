@@ -1,0 +1,404 @@
+package com.sketchfy.desktop
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import com.sketchfy.data.DesktopDriverFactory
+import com.sketchfy.data.JvmImageAssetStore
+import com.sketchfy.data.NoteRepository
+import com.sketchfy.db.SketchfyDatabase
+import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.InkCanvasBlock
+import com.sketchfy.ui.editor.ImageImportService
+import com.sketchfy.ui.editor.NoteEditorScreen
+import com.sketchfy.ui.help.ShortcutsHelpPanel
+import com.sketchfy.ui.search.QuickSearchModal
+import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyTheme
+import com.sketchfy.ui.trash.TrashScreen
+import com.sketchfy.ui.tree.NoteTreeSidebar
+import com.sketchfy.ui.tree.buildVisibleTree
+import kotlinx.coroutines.delay
+import java.awt.Frame
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicBoolean
+
+private const val TOAST_DURATION_MS = 3500L
+
+internal fun resolveVaultDir(): Path {
+    val localAppData = System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }
+    return if (localAppData != null) {
+        Path.of(localAppData, "Sketchfy")
+    } else {
+        Path.of(System.getProperty("user.home"), ".sketchfy")
+    }
+}
+
+fun main() = application {
+    val vaultDir = remember { resolveVaultDir() }
+    val driver = remember { DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db")) }
+    val driverClosed = remember { AtomicBoolean(false) }
+    val closeDriverOnce = remember {
+        {
+            if (driverClosed.compareAndSet(false, true)) {
+                try {
+                    driver.close()
+                } catch (_: Throwable) {
+                    // Best-effort cleanup on shutdown.
+                }
+            }
+        }
+    }
+
+    val controller = remember {
+        val db = SketchfyDatabase(driver)
+        val repository = NoteRepository(db = db, clock = System::currentTimeMillis)
+        val imageStore = JvmImageAssetStore(vaultDir)
+        val imageImportService = ImageImportService(store = imageStore, clock = System::currentTimeMillis)
+        DesktopWorkspaceController(
+            repository = repository,
+            imageAssetStore = imageStore,
+            imageImportService = imageImportService,
+            clock = System::currentTimeMillis,
+        )
+    }
+
+    Window(
+        onCloseRequest = {
+            closeDriverOnce()
+            exitApplication()
+        },
+        title = "Sketchfy",
+        state = rememberWindowState(width = 1280.dp, height = 820.dp),
+        onPreviewKeyEvent = { event -> handleGlobalKeyEvent(event, controller) },
+    ) {
+        DisposableEffect(Unit) {
+            onDispose { closeDriverOnce() }
+        }
+
+        SketchfyTheme {
+            SketchfyDesktopShell(
+                controller = controller,
+                parentFrame = window,
+            )
+        }
+    }
+}
+
+private fun handleGlobalKeyEvent(
+    event: KeyEvent,
+    controller: DesktopWorkspaceController,
+): Boolean {
+    if (event.type != KeyEventType.KeyDown) return false
+    val primaryModifier = event.isCtrlPressed || event.isMetaPressed
+    if (!primaryModifier) return false
+
+    if (event.key == Key.K && !event.isShiftPressed) {
+        controller.toggleQuickSearch()
+        return true
+    }
+
+    if (event.key == Key.V && !event.isShiftPressed) {
+        val current = controller.state.value
+        if (current.activeView == WorkspaceView.EDITOR && !current.isQuickSearchOpen && !current.isHelpOpen) {
+            val clipboardImage = DesktopClipboard.readImageFromSystemClipboard()
+            if (clipboardImage != null) {
+                controller.importImagePayload(clipboardImage)
+                return true
+            }
+        }
+    }
+
+    return false
+}
+
+@Composable
+private fun SketchfyDesktopShell(
+    controller: DesktopWorkspaceController,
+    parentFrame: Frame?,
+) {
+    val state by controller.state.collectAsState()
+    val visibleTreeNodes = remember(state.activeNotes, state.expandedNoteIds) {
+        buildVisibleTree(state.activeNotes, state.expandedNoteIds)
+    }
+
+    LaunchedEffect(state.toastMessage) {
+        if (state.toastMessage != null) {
+            delay(TOAST_DURATION_MS)
+            controller.dismissToast()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CatppuccinMocha.Base),
+    ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            NoteTreeSidebar(
+                nodes = visibleTreeNodes,
+                activeNoteId = state.editorState?.note?.id,
+                trashedCount = state.trashedNotes.size,
+                onSelectNote = { controller.selectNote(it) },
+                onCreateNote = { controller.createNote(it) },
+                onReparent = { noteId, parentId -> controller.reparentNote(noteId, parentId) },
+                onTrashNote = { controller.trashNote(it) },
+                onOpenGraph = { controller.openGraphPlaceholder() },
+                onOpenTrash = { controller.openTrash() },
+                onOpenHelp = { controller.openHelp() },
+                onSyncNow = { controller.syncNowPlaceholder() },
+                onToggleExpand = { controller.toggleExpand(it) },
+                allNotes = state.activeNotes,
+            )
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
+                when (state.activeView) {
+                    WorkspaceView.TRASH -> {
+                        TrashScreen(
+                            trashedNotes = state.trashedNotes,
+                            onRestore = { controller.restoreNote(it) },
+                            onPurge = { controller.purgeNote(it) },
+                            onClose = { controller.closeTrash() },
+                        )
+                    }
+
+                    WorkspaceView.EDITOR -> {
+                        val editorState = state.editorState
+                        if (editorState != null) {
+                            NoteEditorScreen(
+                                state = editorState,
+                                backlinks = state.backlinks,
+                                resolveLink = { noteId, sectionId ->
+                                    controller.resolveLink(noteId, sectionId)
+                                },
+                                onAction = { controller.dispatchEditorAction(it) },
+                                onNavigateLink = { noteId, sectionId ->
+                                    controller.selectNote(noteId, sectionId)
+                                },
+                                onPasteImage = { pasteClipboardImage(controller) },
+                                inkCanvasSlot = { block -> InkCanvasPlaceholderCard(block) },
+                                allNotes = state.activeNotes,
+                                imageAssetStore = controller.imageAssetStore,
+                                onRequestImagePicker = { afterBlockId ->
+                                    pickAndImportImage(controller, parentFrame, afterBlockId)
+                                },
+                            )
+                        } else {
+                            EmptyWorkspaceView(
+                                onCreateNote = { controller.createNote(null) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        QuickSearchModal(
+            isOpen = state.isQuickSearchOpen,
+            onQuery = { controller.updateSearchQuery(it) },
+            hits = state.searchHits,
+            onSelectHit = { controller.selectSearchHit(it) },
+            onDismiss = { controller.closeQuickSearch() },
+        )
+
+        ShortcutsHelpPanel(
+            isOpen = state.isHelpOpen,
+            onDismiss = { controller.closeHelp() },
+        )
+
+        state.toastMessage?.let { message ->
+            WorkspaceToastBanner(
+                message = message,
+                onDismiss = { controller.dismissToast() },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(20.dp),
+            )
+        }
+    }
+}
+
+private fun pasteClipboardImage(controller: DesktopWorkspaceController) {
+    val payload = DesktopClipboard.readImageFromSystemClipboard()
+    if (payload != null) {
+        controller.importImagePayload(payload)
+    } else {
+        controller.showToast("Clipboard does not contain a supported image")
+    }
+}
+
+private fun pickAndImportImage(
+    controller: DesktopWorkspaceController,
+    parentFrame: Frame?,
+    afterBlockId: BlockId?,
+) {
+    val payload = DesktopClipboard.pickImageFile(parentFrame) ?: return
+    controller.importImagePayload(payload, afterBlockId = afterBlockId)
+}
+
+@Composable
+private fun InkCanvasPlaceholderCard(block: InkCanvasBlock) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = CatppuccinMocha.Mantle,
+        border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Ink Canvas",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CatppuccinMocha.Text,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(CatppuccinMocha.Mauve.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "${block.logicalWidth.toInt()} × ${block.logicalHeight.toInt()} · ${block.background.name}",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = CatppuccinMocha.Mauve,
+                    )
+                }
+            }
+            Text(
+                text = "Full Ink Canvas engine arrives in Plan 3",
+                style = MaterialTheme.typography.bodySmall,
+                color = CatppuccinMocha.Subtext0,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyWorkspaceView(onCreateNote: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CatppuccinMocha.Base)
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = "No active notes",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = CatppuccinMocha.Text,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Create a new note or restore one from Trash.",
+            style = MaterialTheme.typography.bodySmall,
+            color = CatppuccinMocha.Subtext0,
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Surface(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onCreateNote),
+            shape = RoundedCornerShape(8.dp),
+            color = CatppuccinMocha.Mauve.copy(alpha = 0.18f),
+            border = BorderStroke(1.dp, CatppuccinMocha.Mauve.copy(alpha = 0.5f)),
+        ) {
+            Text(
+                text = "+ New Note",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = CatppuccinMocha.Mauve,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceToastBanner(
+    message: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onDismiss),
+        shape = RoundedCornerShape(8.dp),
+        color = CatppuccinMocha.Surface0,
+        border = BorderStroke(1.dp, CatppuccinMocha.Surface2),
+        shadowElevation = 8.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = CatppuccinMocha.Text,
+            )
+            Text(
+                text = "×",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = CatppuccinMocha.Subtext0,
+            )
+        }
+    }
+}

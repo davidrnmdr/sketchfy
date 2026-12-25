@@ -12,6 +12,9 @@ kotlin {
             implementation(project(":shared"))
             implementation(libs.compose.ui)
             implementation(libs.compose.foundation)
+            implementation(libs.compose.material3)
+            implementation(libs.kotlinx.coroutines.core)
+            implementation(libs.sqldelight.sqlite.driver)
             runtimeOnly(libs.kotlinx.coroutines.swing)
         }
         jvmTest.dependencies {
@@ -39,7 +42,7 @@ tasks.register<JavaExec>("runStylusSpike") {
 
 compose.desktop {
     application {
-        mainClass = "com.sketchfy.desktop.MainKt"
+        mainClass = "com.sketchfy.desktop.SketchfyDesktopAppKt"
         jvmArgs += listOf("--enable-native-access=ALL-UNNAMED")
     }
 }
