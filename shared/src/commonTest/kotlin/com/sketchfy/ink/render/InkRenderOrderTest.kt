@@ -1,0 +1,153 @@
+package com.sketchfy.ink.render
+
+import com.sketchfy.domain.model.CanvasId
+import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.PaperBackground
+import com.sketchfy.domain.model.Stroke
+import com.sketchfy.domain.model.StrokeId
+import com.sketchfy.domain.model.StrokePoint
+import com.sketchfy.domain.model.StrokeTool
+import com.sketchfy.ink.geometry.RectF
+import kotlin.math.roundToInt
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class InkRenderOrderTest {
+
+    @Test
+    fun `orderStrokesForDarkPaper places highlighters before pens preserving relative order`() {
+        val pen1 = stroke("pen-1", StrokeTool.PEN, y = 100f)
+        val highlighter1 = stroke("hl-1", StrokeTool.HIGHLIGHTER, y = 100f)
+        val pen2 = stroke("pen-2", StrokeTool.PEN, y = 200f)
+        val highlighter2 = stroke("hl-2", StrokeTool.HIGHLIGHTER, y = 200f)
+
+        val ordered = orderStrokesForDarkPaper(listOf(pen1, highlighter1, pen2, highlighter2))
+
+        assertEquals(
+            listOf(highlighter1.id, highlighter2.id, pen1.id, pen2.id),
+            ordered.map { it.id },
+        )
+    }
+
+    @Test
+    fun `orderStrokesForDarkPaper handles empty and single-tool lists`() {
+        assertEquals(emptyList(), orderStrokesForDarkPaper(emptyList()))
+
+        val pens = listOf(stroke("p1", StrokeTool.PEN, 10f), stroke("p2", StrokeTool.PEN, 20f))
+        assertEquals(pens, orderStrokesForDarkPaper(pens))
+
+        val highlighters = listOf(
+            stroke("h1", StrokeTool.HIGHLIGHTER, 10f),
+            stroke("h2", StrokeTool.HIGHLIGHTER, 20f),
+        )
+        assertEquals(highlighters, orderStrokesForDarkPaper(highlighters))
+    }
+
+    @Test
+    fun `affectedBandIndices returns exact band range for single and multi-band bounds`() {
+        assertEquals(0..1, affectedBandIndices(RectF(0f, 500f, 100f, 600f), 512f))
+        assertEquals(0..0, affectedBandIndices(RectF(10f, 10f, 50f, 100f), 512f))
+        assertEquals(1..1, affectedBandIndices(RectF(0f, 512f, 100f, 1000f), 512f))
+        assertEquals(0..2, affectedBandIndices(RectF(0f, 100f, 100f, 1200f), 512f))
+    }
+
+    @Test
+    fun `affectedBandIndices clamps negative bounds to non-negative band indices`() {
+        assertEquals(0..0, affectedBandIndices(RectF(0f, -20f, 100f, 50f), 512f))
+        assertEquals(0..0, affectedBandIndices(RectF(0f, -200f, 100f, -10f), 512f))
+        assertEquals(0..1, affectedBandIndices(RectF(0f, -50f, 100f, 520f), 512f))
+    }
+
+    @Test
+    fun `computeDirtyBands selectively invalidates only bands touched by added removed or moved strokes`() {
+        val band0Stroke = stroke("s0", StrokeTool.PEN, y = 100f)
+        val band1Stroke = stroke("s1", StrokeTool.PEN, y = 700f)
+        val band2Stroke = stroke("s2", StrokeTool.PEN, y = 1200f)
+
+        val initial = mapOf(
+            band0Stroke.id to band0Stroke,
+            band1Stroke.id to band1Stroke,
+        )
+
+        // Add stroke in band 2 -> only band 2 is dirty
+        val afterAdd = computeDirtyBands(initial, listOf(band0Stroke, band1Stroke, band2Stroke), 512f)
+        assertEquals(setOf(2), afterAdd)
+
+        // Remove stroke in band 0 -> only band 0 is dirty
+        val afterRemove = computeDirtyBands(initial, listOf(band1Stroke), 512f)
+        assertEquals(setOf(0), afterRemove)
+
+        // Move stroke from band 0 to band 2 -> bands 0 and 2 are dirty, band 1 untouched
+        val movedBand0ToBand2 = band0Stroke.copy(
+            points = listOf(StrokePoint(50f, 1200f, 0.5f, 0)),
+        )
+        val afterMove = computeDirtyBands(initial, listOf(movedBand0ToBand2, band1Stroke), 512f)
+        assertEquals(setOf(0, 2), afterMove)
+
+        // No change -> empty dirty set
+        val noChange = computeDirtyBands(initial, listOf(band0Stroke, band1Stroke), 512f)
+        assertEquals(emptySet(), noChange)
+    }
+
+    @Test
+    fun `InkBandCache sync invalidates all bands on background width or scale change`() {
+        val cache = InkBandCache(bandHeight = 512f)
+        val s0 = stroke("s0", StrokeTool.PEN, y = 100f)
+        val s1 = stroke("s1", StrokeTool.PEN, y = 700f)
+        val s2 = stroke("s2", StrokeTool.PEN, y = 1200f)
+
+        val baseCanvas = InkCanvasData(
+            canvasId = CanvasId("c1"),
+            logicalWidth = 1000f,
+            logicalHeight = 1500f,
+            background = PaperBackground.GRID,
+            strokes = listOf(s0, s1),
+            updatedAtEpochMs = 1L,
+        )
+
+        // Initial sync marks all bands dirty (0..2)
+        assertEquals(setOf(0, 1, 2), cache.sync(baseCanvas, renderScale = 1f))
+
+        // Adding s2 in band 2 invalidates only band 2
+        val withS2 = baseCanvas.copy(strokes = listOf(s0, s1, s2))
+        assertEquals(setOf(2), cache.sync(withS2, renderScale = 1f))
+
+        // Changing background invalidates all bands
+        val changedBg = withS2.copy(background = PaperBackground.RULED)
+        assertEquals(setOf(0, 1, 2), cache.sync(changedBg, renderScale = 1f))
+
+        // Changing logicalWidth invalidates all bands
+        val changedWidth = changedBg.copy(logicalWidth = 1200f)
+        assertEquals(setOf(0, 1, 2), cache.sync(changedWidth, renderScale = 1f))
+
+        // Changing scale significantly invalidates all bands
+        assertEquals(setOf(0, 1, 2), cache.sync(changedWidth, renderScale = 2f))
+    }
+
+    @Test
+    fun `effectiveBandScale caps offscreen bitmap width to safe maximum at 4x zoom`() {
+        val effectiveScale = effectiveBandScale(
+            logicalWidth = 1000f,
+            bandHeight = 512f,
+            requestedScale = 4.0f,
+        )
+        val pixelWidth = (1000f * effectiveScale).roundToInt()
+        val pixelHeight = (512f * effectiveScale).roundToInt()
+
+        assertTrue(pixelWidth <= MAX_BAND_BITMAP_PX, "Expected width <= $MAX_BAND_BITMAP_PX, got $pixelWidth")
+        assertTrue(pixelHeight <= MAX_BAND_BITMAP_PX, "Expected height <= $MAX_BAND_BITMAP_PX, got $pixelHeight")
+        assertTrue(effectiveScale > 0f)
+    }
+
+    private fun stroke(id: String, tool: StrokeTool, y: Float): Stroke = Stroke(
+        id = StrokeId(id),
+        tool = tool,
+        colorArgb = 0xFFCDD6F4.toInt(),
+        baseWidth = 4f,
+        points = listOf(
+            StrokePoint(x = 50f, y = y, pressure = 0.5f, timeOffsetMs = 0),
+            StrokePoint(x = 120f, y = y, pressure = 0.6f, timeOffsetMs = 10),
+        ),
+    )
+}
