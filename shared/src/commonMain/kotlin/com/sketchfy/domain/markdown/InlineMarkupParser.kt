@@ -34,13 +34,6 @@ object InlineMarkupParser {
         var i = 0
         val n = raw.length
 
-        var noMoreDisplayMath = false
-        var noMoreInlineMath = false
-        var noMoreLinkClose = false
-        var noMoreCode = false
-        var noMoreBold = false
-        var noMoreItalic = false
-
         fun flushPlain() {
             if (plain.isNotEmpty()) {
                 runs += PlainText(plain.toString())
@@ -56,40 +49,33 @@ object InlineMarkupParser {
                 }
 
                 raw.startsWith("$$", i) -> {
-                    val closeIdx = if (noMoreDisplayMath) -1 else findUnescaped(raw, "$$", i + 2)
+                    val closeIdx = findUnescaped(raw, "$$", i + 2)
                     if (closeIdx > i + 2) {
                         flushPlain()
                         runs += DisplayMath(raw.substring(i + 2, closeIdx))
                         i = closeIdx + 2
                     } else {
-                        if (closeIdx == -1) noMoreDisplayMath = true
                         plain.append("$$")
                         i += 2
                     }
                 }
 
                 raw[i] == '$' -> {
-                    val closeIdx = if (noMoreInlineMath) -1 else findUnescaped(raw, "$", i + 1)
+                    val closeIdx = findUnescaped(raw, "$", i + 1)
                     if (closeIdx > i + 1) {
                         flushPlain()
                         runs += InlineMath(raw.substring(i + 1, closeIdx))
                         i = closeIdx + 1
                     } else {
-                        if (closeIdx == -1) noMoreInlineMath = true
                         plain.append('$')
                         i += 1
                     }
                 }
 
-                !noMoreLinkClose && raw.startsWith(NOTE_LINK_PREFIX, i) -> {
+                raw.startsWith(NOTE_LINK_PREFIX, i) -> {
                     val closeIdx = findLinkClose(raw, i + NOTE_LINK_PREFIX.length)
                     when {
-                        closeIdx == -1 -> {
-                            noMoreLinkClose = true
-                            plain.append('[')
-                            i += 1
-                        }
-                        closeIdx == LINK_INTERRUPTED -> {
+                        closeIdx == -1 || closeIdx == LINK_INTERRUPTED -> {
                             plain.append('[')
                             i += 1
                         }
@@ -108,39 +94,36 @@ object InlineMarkupParser {
                 }
 
                 raw[i] == '`' -> {
-                    val closeIdx = if (noMoreCode) -1 else raw.indexOf('`', i + 1)
+                    val closeIdx = raw.indexOf('`', i + 1)
                     if (closeIdx > i + 1) {
                         flushPlain()
                         runs += PlainText(raw.substring(i + 1, closeIdx), code = true)
                         i = closeIdx + 1
                     } else {
-                        if (closeIdx == -1) noMoreCode = true
                         plain.append('`')
                         i += 1
                     }
                 }
 
                 raw.startsWith("**", i) -> {
-                    val closeIdx = if (noMoreBold) -1 else raw.indexOf("**", i + 2)
+                    val closeIdx = raw.indexOf("**", i + 2)
                     if (closeIdx > i + 2) {
                         flushPlain()
                         runs += PlainText(raw.substring(i + 2, closeIdx), bold = true)
                         i = closeIdx + 2
                     } else {
-                        if (closeIdx == -1) noMoreBold = true
                         plain.append("**")
                         i += 2
                     }
                 }
 
                 raw[i] == '*' -> {
-                    val closeIdx = if (noMoreItalic) -1 else raw.indexOf('*', i + 1)
+                    val closeIdx = raw.indexOf('*', i + 1)
                     if (closeIdx > i + 1) {
                         flushPlain()
                         runs += PlainText(raw.substring(i + 1, closeIdx), italic = true)
                         i = closeIdx + 1
                     } else {
-                        if (closeIdx == -1) noMoreItalic = true
                         plain.append('*')
                         i += 1
                     }

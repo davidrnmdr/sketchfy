@@ -96,7 +96,7 @@ WHERE nl.target_note_id = ? AND n.deleted_at IS NULL
 ORDER BY n.title ASC;
 
 selectActiveLinkEdges:
-SELECT DISTINCT nl.source_note_id, nl.target_note_id
+SELECT nl.source_note_id, nl.target_note_id
 FROM note_links nl
 INNER JOIN notes src ON src.id = nl.source_note_id AND src.deleted_at IS NULL
 INNER JOIN notes tgt ON tgt.id = nl.target_note_id AND tgt.deleted_at IS NULL

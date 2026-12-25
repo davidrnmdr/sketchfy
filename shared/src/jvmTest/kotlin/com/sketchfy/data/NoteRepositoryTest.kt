@@ -99,6 +99,47 @@ class NoteRepositoryTest {
     }
 
     @Test
+    fun listActiveLinkEdgesPreservesDuplicatePairsAcrossMultipleSectionLinks() {
+        val noteA = NoteId("note-a")
+        val noteB = NoteId("note-b")
+
+        repository.saveNote(
+            Note(
+                id = noteB,
+                parentNoteId = null,
+                title = "Target",
+                sortOrder = 0.0,
+                blocks = listOf(
+                    HeadingBlock(id = BlockId("s1"), level = 1, updatedAtEpochMs = 1_000L, text = "Section 1"),
+                    HeadingBlock(id = BlockId("s2"), level = 1, updatedAtEpochMs = 1_000L, text = "Section 2"),
+                ),
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+            ),
+        )
+        repository.saveNote(
+            Note(
+                id = noteA,
+                parentNoteId = null,
+                title = "Source",
+                sortOrder = 1.0,
+                blocks = listOf(
+                    TextBlock(
+                        id = BlockId("t-1"),
+                        style = TextStyle.PARAGRAPH,
+                        updatedAtEpochMs = 1_000L,
+                        text = "Compare [[note:note-b#s1]] with [[note:note-b#s2]].",
+                    ),
+                ),
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+            ),
+        )
+
+        assertEquals(listOf(noteA to noteB, noteA to noteB), repository.listActiveLinkEdges())
+    }
+
+    @Test
     fun subtreeSoftDeleteHidesFromActiveAndSearchAndRestoreRestoresHierarchy() {
         val mathId = NoteId("math")
         val laId = NoteId("linear-algebra")

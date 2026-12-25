@@ -1,6 +1,5 @@
 package com.sketchfy.data
 
-import com.sketchfy.db.Notes
 import com.sketchfy.db.SketchfyDatabase
 import com.sketchfy.domain.markdown.InlineMarkupParser
 import com.sketchfy.domain.model.Block
@@ -62,24 +61,13 @@ class NoteRepository(
     }
 
     fun getNote(id: NoteId): Note? =
-        queries.selectNoteById(id.value).executeAsOneOrNull()?.toDomain()
+        queries.selectNoteById(id.value, ::toDomainNote).executeAsOneOrNull()
 
     fun listActiveNotes(): List<Note> =
-        queries.selectActiveNotes().executeAsList().map { it.toDomain() }
+        queries.selectActiveNotes(::toDomainNote).executeAsList()
 
     fun listTrashedNotes(): List<Note> =
-        queries.selectTrashedNotes().executeAsList().map { row ->
-            toDomainNote(
-                id = row.id,
-                parentNoteId = row.parent_note_id,
-                title = row.title,
-                sortOrder = row.sort_order,
-                blocksJson = row.blocks_json,
-                createdAt = row.created_at,
-                updatedAt = row.updated_at,
-                deletedAt = row.deleted_at,
-            )
-        }
+        queries.selectTrashedNotes(::toDomainNote).executeAsList()
 
     fun reparentNote(id: NoteId, newParentId: NoteId?, newSortOrder: Double): Result<Unit> =
         db.transactionWithResult {
@@ -161,7 +149,7 @@ class NoteRepository(
 
             for (noteId in subtreeIds) {
                 queries.updateNoteDeletedAt(deleted_at = null, updated_at = now, id = noteId.value)
-                val restored = queries.selectNoteById(noteId.value).executeAsOneOrNull()?.toDomain()
+                val restored = queries.selectNoteById(noteId.value, ::toDomainNote).executeAsOneOrNull()
                 if (restored != null) {
                     rebuildFts(restored)
                 }
@@ -365,17 +353,6 @@ class NoteRepository(
             updated_at = timestamp,
         )
     }
-
-    private fun Notes.toDomain(): Note = toDomainNote(
-        id = id,
-        parentNoteId = parent_note_id,
-        title = title,
-        sortOrder = sort_order,
-        blocksJson = blocks_json,
-        createdAt = created_at,
-        updatedAt = updated_at,
-        deletedAt = deleted_at,
-    )
 
     private fun toDomainNote(
         id: String,

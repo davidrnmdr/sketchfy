@@ -929,6 +929,10 @@ internal class SubclassSession(
             return handlePointerCancel(hwnd, pointerId)
         }
 
+        if (action == StylusAction.UP) {
+            return handlePointerUp(hwnd, pointerId)
+        }
+
         if (!isPenPointer(pointerId)) return false
 
         val decoded = decodePointerHistory(hwnd, pointerId, action)
@@ -958,25 +962,35 @@ internal class SubclassSession(
                 true
             }
 
-            StylusAction.UP -> {
-                if (activeConsumedPointerId != pointerId) return false
-                activeConsumedPointerId = NO_POINTER_ID
-                val latest = decoded.last()
-                lastClientX = latest.xPx
-                lastClientY = latest.yPx
-                emitSamples(decoded)
-                true
-            }
-
-            StylusAction.CANCEL -> false
+            StylusAction.UP, StylusAction.CANCEL -> false
         }
     }
 
-    private fun handlePointerCancel(hwnd: MemorySegment, pointerId: Int): Boolean {
-        val wasConsuming = activeConsumedPointerId == pointerId
-        if (wasConsuming) {
-            activeConsumedPointerId = NO_POINTER_ID
+    private fun handlePointerUp(hwnd: MemorySegment, pointerId: Int): Boolean {
+        if (activeConsumedPointerId != pointerId) return false
+        activeConsumedPointerId = NO_POINTER_ID
+
+        val decoded = if (isPenPointer(pointerId)) {
+            decodePointerHistory(hwnd, pointerId, StylusAction.UP)
+        } else {
+            emptyList()
         }
+
+        if (decoded.isNotEmpty()) {
+            val latest = decoded.last()
+            lastClientX = latest.xPx
+            lastClientY = latest.yPx
+            emitSamples(decoded)
+        } else {
+            emitSamples(listOf(syntheticTerminalSample(StylusAction.UP)))
+        }
+
+        return true
+    }
+
+    private fun handlePointerCancel(hwnd: MemorySegment, pointerId: Int): Boolean {
+        if (activeConsumedPointerId != pointerId) return false
+        activeConsumedPointerId = NO_POINTER_ID
 
         val decoded = if (isPenPointer(pointerId)) {
             decodePointerHistory(hwnd, pointerId, StylusAction.CANCEL)
@@ -984,26 +998,24 @@ internal class SubclassSession(
             emptyList()
         }
 
-        if (decoded.isNotEmpty() && wasConsuming) {
+        if (decoded.isNotEmpty()) {
             emitSamples(decoded)
-        } else if (wasConsuming) {
-            emitSamples(
-                listOf(
-                    StylusSample(
-                        xPx = lastClientX,
-                        yPx = lastClientY,
-                        pressure = 0f,
-                        isBarrelPressed = false,
-                        isEraserTip = false,
-                        action = StylusAction.CANCEL,
-                        timestampUs = System.nanoTime() / 1_000L,
-                    ),
-                ),
-            )
+        } else {
+            emitSamples(listOf(syntheticTerminalSample(StylusAction.CANCEL)))
         }
 
         return false
     }
+
+    private fun syntheticTerminalSample(action: StylusAction): StylusSample = StylusSample(
+        xPx = lastClientX,
+        yPx = lastClientY,
+        pressure = 0f,
+        isBarrelPressed = false,
+        isEraserTip = false,
+        action = action,
+        timestampUs = System.nanoTime() / 1_000L,
+    )
 
     private fun isPenPointer(pointerId: Int): Boolean {
         if (!Win32PointerNative.getPointerType(pointerId, pointerTypeSegment)) return false
@@ -1096,6 +1108,9 @@ internal class SubclassSession(
  * All `SetWindowSubclass` / `RemoveWindowSubclass` operations execute on the target `HWND`'s
  * owning Win32 thread (typically `AWT-Windows`), and the permanent upcall trampoline lives in
  * [Arena.global] so detaching never frees native code underneath an in-flight callback.
+ *
+ * @param consumePredicate Runs synchronously on the Win32 `AWT-Windows` thread while holding
+ *   `bufferLock.readLock()`. Must remain strictly lock-free (never acquiring Swing/Compose locks).
  */
 class Win32PointerBridge(
     private val consumePredicate: (clientXPx: Float, clientYPx: Float) -> Boolean = { _, _ -> true },

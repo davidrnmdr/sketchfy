@@ -149,5 +149,27 @@ class InlineMarkupParserTest {
 
         val repeatedMath = "\$".repeat(1) + "a ".repeat(5_000)
         assertEquals(listOf(PlainText(repeatedMath)), InlineMarkupParser.parse(repeatedMath))
+
+        val repeatedDisplayMath = "\$\$ ".repeat(5_000)
+        val displayRuns = InlineMarkupParser.parse(repeatedDisplayMath)
+        assertEquals(5_000, displayRuns.size)
+        assertEquals(DisplayMath(" "), displayRuns.first())
+        assertEquals(PlainText(" "), displayRuns.last())
+    }
+
+    @Test
+    fun treatsEmptyDelimitersAsPlainText() {
+        for (input in listOf("\$\$\$\$", "****", "``")) {
+            assertEquals(listOf(PlainText(input)), InlineMarkupParser.parse(input), "Failed for empty delimiter: $input")
+        }
+    }
+
+    @Test
+    fun allowsHashInsideLinkDisplayOverride() {
+        val runs = InlineMarkupParser.parse("[[note:n-1#b-9|Sec #1]]")
+        assertEquals(
+            listOf(NoteLink(NoteId("n-1"), BlockId("b-9"), "Sec #1")),
+            runs,
+        )
     }
 }

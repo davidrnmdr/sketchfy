@@ -38,11 +38,15 @@ object DesktopDriverFactory {
         ).value
 
         if (version == 0L) {
-            SketchfyDatabase.Schema.create(driver)
-            driver.execute(null, "PRAGMA user_version = ${SketchfyDatabase.Schema.version};", 0)
+            SketchfyDatabase(driver).transaction {
+                SketchfyDatabase.Schema.create(driver)
+                driver.execute(null, "PRAGMA user_version = ${SketchfyDatabase.Schema.version};", 0)
+            }
         } else if (version < SketchfyDatabase.Schema.version) {
-            SketchfyDatabase.Schema.migrate(driver, version, SketchfyDatabase.Schema.version)
-            driver.execute(null, "PRAGMA user_version = ${SketchfyDatabase.Schema.version};", 0)
+            SketchfyDatabase(driver).transaction {
+                SketchfyDatabase.Schema.migrate(driver, version, SketchfyDatabase.Schema.version)
+                driver.execute(null, "PRAGMA user_version = ${SketchfyDatabase.Schema.version};", 0)
+            }
         }
     }
 }

@@ -32,13 +32,20 @@ object WinPointerPacketDecoder {
     ): List<StylusSample> {
         if (newestFirst.isEmpty()) return emptyList()
 
+        val lastIndex = newestFirst.lastIndex
         val result = ArrayList<StylusSample>(newestFirst.size)
-        for (i in newestFirst.lastIndex downTo 0) {
-            val packet = newestFirst[i]
+        for (idx in 0..lastIndex) {
+            val packet = newestFirst[lastIndex - idx]
             val normalizedPressure = if (packet.hasPressure) {
                 (packet.pressureRaw / MAX_WIN32_PRESSURE).coerceIn(0f, 1f)
             } else {
                 DEFAULT_PRESSURE
+            }
+            val sampleAction = when (action) {
+                StylusAction.DOWN -> if (idx == 0) StylusAction.DOWN else StylusAction.MOVE
+                StylusAction.UP -> if (idx == lastIndex) StylusAction.UP else StylusAction.MOVE
+                StylusAction.MOVE -> StylusAction.MOVE
+                StylusAction.CANCEL -> if (idx == lastIndex) StylusAction.CANCEL else StylusAction.MOVE
             }
             result.add(
                 StylusSample(
@@ -47,7 +54,7 @@ object WinPointerPacketDecoder {
                     pressure = normalizedPressure,
                     isBarrelPressed = (packet.penFlags and PEN_FLAG_BARREL) != 0,
                     isEraserTip = (packet.penFlags and PEN_FLAG_ERASER) != 0,
-                    action = action,
+                    action = sampleAction,
                     timestampUs = packet.timestampUs,
                 ),
             )

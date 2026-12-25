@@ -83,7 +83,7 @@ class WinPointerPacketDecoderTest {
 
         val decoded = WinPointerPacketDecoder.decodeHistory(
             newestFirst = packets,
-            action = StylusAction.DOWN,
+            action = StylusAction.MOVE,
             originX = 0f,
             originY = 0f,
         )
@@ -92,7 +92,7 @@ class WinPointerPacketDecoderTest {
             listOf(0.0f, 0.0f, 0.5f, 1.0f, 1.0f, 0.5f, 0.5f),
             decoded.map { it.pressure },
         )
-        assertTrue(decoded.all { it.action == StylusAction.DOWN })
+        assertTrue(decoded.all { it.action == StylusAction.MOVE })
     }
 
     @Test
@@ -137,6 +137,62 @@ class WinPointerPacketDecoderTest {
         assertEquals(StylusAction.CANCEL, decoded.single().action)
         assertEquals(-5f, decoded.single().xPx)
         assertEquals(-10f, decoded.single().yPx)
+    }
+
+    @Test
+    fun mapsMultiPacketDownToDownFollowedByMoves() {
+        val newestFirst = listOf(
+            packet(timestampUs = 3_000L),
+            packet(timestampUs = 2_000L),
+            packet(timestampUs = 1_000L),
+        )
+
+        val decoded = WinPointerPacketDecoder.decodeHistory(
+            newestFirst = newestFirst,
+            action = StylusAction.DOWN,
+            originX = 0f,
+            originY = 0f,
+        )
+
+        assertEquals(listOf(1_000L, 2_000L, 3_000L), decoded.map { it.timestampUs })
+        assertEquals(listOf(StylusAction.DOWN, StylusAction.MOVE, StylusAction.MOVE), decoded.map { it.action })
+    }
+
+    @Test
+    fun mapsMultiPacketUpToMovesFollowedByUp() {
+        val newestFirst = listOf(
+            packet(timestampUs = 3_000L),
+            packet(timestampUs = 2_000L),
+            packet(timestampUs = 1_000L),
+        )
+
+        val decoded = WinPointerPacketDecoder.decodeHistory(
+            newestFirst = newestFirst,
+            action = StylusAction.UP,
+            originX = 0f,
+            originY = 0f,
+        )
+
+        assertEquals(listOf(1_000L, 2_000L, 3_000L), decoded.map { it.timestampUs })
+        assertEquals(listOf(StylusAction.MOVE, StylusAction.MOVE, StylusAction.UP), decoded.map { it.action })
+    }
+
+    @Test
+    fun mapsMultiPacketCancelToMovesFollowedByCancel() {
+        val newestFirst = listOf(
+            packet(timestampUs = 2_000L),
+            packet(timestampUs = 1_000L),
+        )
+
+        val decoded = WinPointerPacketDecoder.decodeHistory(
+            newestFirst = newestFirst,
+            action = StylusAction.CANCEL,
+            originX = 0f,
+            originY = 0f,
+        )
+
+        assertEquals(listOf(1_000L, 2_000L), decoded.map { it.timestampUs })
+        assertEquals(listOf(StylusAction.MOVE, StylusAction.CANCEL), decoded.map { it.action })
     }
 
     private fun packet(
