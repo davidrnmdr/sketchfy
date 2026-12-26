@@ -1,13 +1,111 @@
+import com.android.build.api.dsl.ApplicationExtension
 import java.util.Properties
 
-// Guarded stub for Plan 5 (Android companion app, minSdk = 26).
-// AGP activation is deferred until ANDROID_HOME or local.properties sdk.dir is configured.
+val localProps: Properties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) {
+        file.inputStream().use(::load)
+    }
+}
+
 val hasAndroidSdk = !System.getenv("ANDROID_HOME").isNullOrBlank() ||
     !System.getenv("ANDROID_SDK_ROOT").isNullOrBlank() ||
-    rootProject.file("local.properties").takeIf { it.isFile }?.let { file ->
-        Properties().apply { file.inputStream().use(::load) }.getProperty("sdk.dir")
-    }.isNullOrBlank().not()
+    !localProps.getProperty("sdk.dir").isNullOrBlank()
+
+fun computeOAuthScheme(clientId: String): String {
+    val trimmed = clientId.trim()
+    val suffix = ".apps.googleusercontent.com"
+    if (trimmed.endsWith(suffix, ignoreCase = true)) {
+        val prefix = trimmed.dropLast(suffix.length)
+        if (prefix.isNotEmpty() && prefix.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }) {
+            return "com.googleusercontent.apps.$prefix"
+        }
+    }
+    return "com.sketchfy.android"
+}
+
+fun escapeBuildConfigString(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
 
 if (!hasAndroidSdk) {
     logger.info("Skipping :androidApp Android configuration (no Android SDK configured).")
+} else {
+    apply(plugin = "com.android.application")
+    apply(plugin = "org.jetbrains.kotlin.plugin.compose")
+
+    val configuredClientId = (findProperty("sketchfyAndroidClientId") as? String)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: localProps.getProperty("sketchfy.androidClientId")?.trim().orEmpty()
+    val oauthScheme = computeOAuthScheme(configuredClientId)
+
+    extensions.configure<ApplicationExtension>("android") {
+        namespace = "com.sketchfy.android"
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
+
+        defaultConfig {
+            applicationId = "com.sketchfy.android"
+            minSdk = 26
+            targetSdk = 34
+            versionCode = 1
+            versionName = "1.0.0"
+
+            manifestPlaceholders["sketchfyOAuthScheme"] = oauthScheme
+            buildConfigField(
+                "String",
+                "DEFAULT_ANDROID_OAUTH_CLIENT_ID",
+                "\"${escapeBuildConfigString(configuredClientId)}\"",
+            )
+            buildConfigField(
+                "String",
+                "CONFIGURED_OAUTH_SCHEME",
+                "\"${escapeBuildConfigString(oauthScheme)}\"",
+            )
+        }
+
+        buildTypes {
+            getByName("release") {
+                isMinifyEnabled = false
+            }
+        }
+
+        buildFeatures {
+            compose = true
+            buildConfig = true
+        }
+
+        compileOptions {
+            sourceCompatibility = JavaVersion.VERSION_17
+            targetCompatibility = JavaVersion.VERSION_17
+        }
+
+        packaging {
+            resources {
+                excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            }
+        }
+    }
+
+    dependencies {
+        add("implementation", project(":shared"))
+        add("implementation", libs.compose.ui)
+        add("implementation", libs.compose.foundation)
+        add("implementation", libs.compose.material3)
+        add("implementation", libs.kotlinx.coroutines.core)
+        add("implementation", libs.kotlinx.coroutines.android)
+        add("implementation", libs.kotlinx.serialization.json)
+        add("implementation", libs.ktor.client.core)
+        add("implementation", libs.ktor.client.okhttp)
+        add("implementation", libs.androidx.activity.compose)
+        add("implementation", libs.androidx.core.ktx)
+        add("implementation", libs.androidx.browser)
+        add("implementation", libs.androidx.security.crypto)
+        add("testImplementation", libs.junit4)
+        add("testImplementation", kotlin("test"))
+        add("testImplementation", libs.ktor.client.mock)
+    }
 }

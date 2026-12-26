@@ -96,6 +96,18 @@ data class InkInteractionPolicy(val readOnly: Boolean) {
     val allowFocusPinchZoom: Boolean get() = readOnly
 }
 
+/**
+ * Read-only view over an [InkCanvasStore] used by Android UI surfaces so UI gestures can never
+ * write or delete ink canvases; only DriveSyncEngine holds the writable store.
+ */
+class ReadOnlyInkCanvasStore(
+    private val delegate: InkCanvasStore,
+) : InkCanvasStore {
+    override fun load(canvasId: CanvasId): InkCanvasData? = delegate.load(canvasId)
+    override fun save(canvas: InkCanvasData, markDirty: Boolean) = Unit
+    override fun delete(canvasId: CanvasId) = Unit
+}
+
 data class InkColorPreset(
     val name: String,
     val argb: Int,

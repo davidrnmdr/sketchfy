@@ -1,3 +1,5 @@
+import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
+import org.gradle.api.plugins.ExtensionAware
 import java.util.Properties
 
 plugins {
@@ -14,12 +16,23 @@ val hasAndroidSdk = !System.getenv("ANDROID_HOME").isNullOrBlank() ||
         Properties().apply { file.inputStream().use(::load) }.getProperty("sdk.dir")
     }.isNullOrBlank().not()
 
+if (hasAndroidSdk) {
+    apply(plugin = "com.android.kotlin.multiplatform.library")
+}
+
 kotlin {
     jvm()
 
-    // Android target activation is guarded until ANDROID_HOME / local.properties sdk.dir is configured (Plan 5).
     if (hasAndroidSdk) {
-        logger.info("Android SDK detected; Android KMP library target will be wired in Plan 5.")
+        (this as ExtensionAware).extensions.configure<KotlinMultiplatformAndroidLibraryTarget>("androidLibrary") {
+            namespace = "com.sketchfy.shared"
+            compileSdk {
+                version = release(37) {
+                    minorApiLevel = 1
+                }
+            }
+            minSdk = 26
+        }
     }
 
     sourceSets {
@@ -38,6 +51,12 @@ kotlin {
         }
         jvmMain.dependencies {
             implementation(libs.sqldelight.sqlite.driver)
+        }
+        if (hasAndroidSdk) {
+            getByName("androidMain").dependencies {
+                implementation(libs.sqldelight.android.driver)
+                implementation(libs.androidx.sqlite)
+            }
         }
     }
 }

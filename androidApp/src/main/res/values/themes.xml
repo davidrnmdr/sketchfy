@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Sketchfy" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF1E1E2E</item>
+        <item name="android:statusBarColor">#FF181825</item>
+        <item name="android:navigationBarColor">#FF181825</item>
+        <item name="android:colorPrimary">#FFCBA6F7</item>
+    </style>
+</resources>
