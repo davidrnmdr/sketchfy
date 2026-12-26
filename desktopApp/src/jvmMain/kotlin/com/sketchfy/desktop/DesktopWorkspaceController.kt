@@ -1221,7 +1221,7 @@ class DesktopWorkspaceController(
             editorState = initialNote?.let {
                 BlockEditorState(
                     note = it,
-                    focusedBlockId = it.blocks.lastOrNull()?.id,
+                    focusedBlockId = null,
                 )
             },
             backlinks = backlinks,

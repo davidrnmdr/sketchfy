@@ -193,10 +193,12 @@ fun NoteEditorScreen(
                     },
                 )
             } else {
+                val isSoleBlock = state.note.blocks.size == 1
                 state.note.blocks.forEach { block ->
                     key(block.id.value) {
                         EditorBlockRow(
                             block = block,
+                            isSoleBlock = isSoleBlock,
                             isFocused = block.id == state.focusedBlockId,
                             isHighlighted = block.id == state.highlightSectionId,
                             activePopup = state.popup?.takeIf { it.blockId == block.id },
@@ -222,6 +224,39 @@ fun NoteEditorScreen(
                         )
                     }
                 }
+
+                val lastBlockId = state.note.blocks.lastOrNull()?.id
+                AppendBlockFooter(
+                    allowInsertInkCanvas = allowInsertInkCanvas,
+                    onInsertBlock = { newBlock ->
+                        val replaceBlank = shouldReplaceBlankAnchor(
+                            isSoleBlock = isSoleBlock,
+                            anchor = state.note.blocks.firstOrNull(),
+                            inserted = newBlock,
+                        )
+                        onAction(
+                            EditorAction.InsertBlockAfter(
+                                afterBlockId = lastBlockId,
+                                block = newBlock,
+                                replaceBlankAnchor = replaceBlank,
+                            ),
+                        )
+                    },
+                    onInsertImage = {
+                        val picker = onRequestImagePicker
+                        if (picker != null) picker(lastBlockId) else onPasteImage()
+                    },
+                    onInsertLink = {
+                        val linkBlock = TextBlock(
+                            id = BlockId.new(),
+                            style = BlockTextStyle.PARAGRAPH,
+                            updatedAtEpochMs = 0L,
+                            text = "",
+                        )
+                        onAction(EditorAction.InsertBlockAfter(afterBlockId = lastBlockId, block = linkBlock))
+                        onAction(EditorAction.UpdateBlockText(blockId = linkBlock.id, text = "[[", cursorOffset = 2))
+                    },
+                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -356,8 +391,78 @@ private fun EmptyNotePrompt(onAddBlock: () -> Unit) {
 }
 
 @Composable
+private fun AppendBlockFooter(
+    allowInsertInkCanvas: Boolean,
+    onInsertBlock: (Block) -> Unit,
+    onInsertImage: () -> Unit,
+    onInsertLink: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val isHovered by interaction.collectIsHoveredAsState()
+
+    Box(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (isHovered || menuExpanded) CatppuccinMocha.Surface0 else Color.Transparent)
+                .hoverable(interaction)
+                .clickable { menuExpanded = true }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "+",
+                color = if (isHovered || menuExpanded) CatppuccinMocha.Mauve else CatppuccinMocha.Overlay1,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "Add block below",
+                color = if (isHovered || menuExpanded) CatppuccinMocha.Text else CatppuccinMocha.Overlay1,
+                fontSize = 13.sp,
+            )
+        }
+
+        BlockContextMenu(
+            expanded = menuExpanded,
+            allowInsertInkCanvas = allowInsertInkCanvas,
+            onDismiss = { menuExpanded = false },
+            onInsertBlock = { newBlock ->
+                menuExpanded = false
+                onInsertBlock(newBlock)
+            },
+            onInsertImage = {
+                menuExpanded = false
+                onInsertImage()
+            },
+            onInsertLink = {
+                menuExpanded = false
+                onInsertLink()
+            },
+            onDeleteBlock = null,
+        )
+    }
+}
+
+internal fun isBottomAlignedGutterBlock(block: Block): Boolean = block is InkCanvasBlock
+
+internal fun shouldReplaceBlankAnchor(
+    isSoleBlock: Boolean,
+    anchor: Block?,
+    inserted: Block,
+): Boolean {
+    if (!isSoleBlock) return false
+    val anchorText = anchor as? TextBlock ?: return false
+    if (anchorText.text.isNotBlank()) return false
+    return !(inserted is TextBlock && inserted.text.isBlank())
+}
+
+@Composable
 private fun EditorBlockRow(
     block: Block,
+    isSoleBlock: Boolean,
     isFocused: Boolean,
     isHighlighted: Boolean,
     activePopup: EditorPopup?,
@@ -377,6 +482,7 @@ private fun EditorBlockRow(
     var menuExpanded by remember(block.id) { mutableStateOf(false) }
     val plusInteraction = remember { MutableInteractionSource() }
     val isPlusHovered by plusInteraction.collectIsHoveredAsState()
+    val isBottomGutter = isBottomAlignedGutterBlock(block)
 
     val highlightModifier = if (isHighlighted) {
         Modifier
@@ -401,9 +507,9 @@ private fun EditorBlockRow(
                     }
                 }
             },
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = if (isBottomGutter) Alignment.Bottom else Alignment.Top,
     ) {
-        Box(modifier = Modifier.padding(top = 2.dp)) {
+        Box(modifier = if (isBottomGutter) Modifier.padding(bottom = 4.dp) else Modifier.padding(top = 2.dp)) {
             Box(
                 modifier = Modifier
                     .size(24.dp)
@@ -427,7 +533,13 @@ private fun EditorBlockRow(
                 onDismiss = { menuExpanded = false },
                 onInsertBlock = { newBlock ->
                     menuExpanded = false
-                    onAction(EditorAction.InsertBlockAfter(afterBlockId = block.id, block = newBlock))
+                    onAction(
+                        EditorAction.InsertBlockAfter(
+                            afterBlockId = block.id,
+                            block = newBlock,
+                            replaceBlankAnchor = shouldReplaceBlankAnchor(isSoleBlock, block, newBlock),
+                        ),
+                    )
                 },
                 onInsertImage = {
                     menuExpanded = false
@@ -732,7 +844,7 @@ private fun BlockContextMenu(
     onInsertBlock: (Block) -> Unit,
     onInsertImage: () -> Unit,
     onInsertLink: () -> Unit,
-    onDeleteBlock: () -> Unit,
+    onDeleteBlock: (() -> Unit)?,
 ) {
     DropdownMenu(
         expanded = expanded,
@@ -773,11 +885,13 @@ private fun BlockContextMenu(
             text = { Text("Link", color = CatppuccinMocha.Blue, fontSize = 13.sp) },
             onClick = onInsertLink,
         )
-        HorizontalDivider(color = CatppuccinMocha.Surface1)
-        DropdownMenuItem(
-            text = { Text("Delete Block", color = CatppuccinMocha.Red, fontSize = 13.sp) },
-            onClick = onDeleteBlock,
-        )
+        if (onDeleteBlock != null) {
+            HorizontalDivider(color = CatppuccinMocha.Surface1)
+            DropdownMenuItem(
+                text = { Text("Delete Block", color = CatppuccinMocha.Red, fontSize = 13.sp) },
+                onClick = onDeleteBlock,
+            )
+        }
     }
 }
 

@@ -372,6 +372,40 @@ class AndroidWorkspaceControllerTest {
         }
     }
 
+    @Test
+    fun `entering a note leaves first block unfocused so mobile formatting appends below ink canvas`() {
+        val repo = newRepository()
+        val inkNote = Note(
+            id = NoteId("n-ink"),
+            parentNoteId = null,
+            title = "Calculus",
+            sortOrder = 0.0,
+            blocks = listOf(
+                TextBlock(BlockId("b-top"), TextStyle.PARAGRAPH, 1_000L, "Intro"),
+                InkCanvasBlock(BlockId("b-ink"), 1_000L, CanvasId("c-ink")),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+        )
+        repo.saveNote(inkNote)
+
+        val controller = createController(repository = repo)
+        try {
+            controller.selectNote(NoteId("n-ink"))
+            assertNull(controller.state.value.editorState?.focusedBlockId)
+
+            // Tapping Code on MobileFormattingBar right after entering the note must append BELOW the ink canvas
+            controller.applyMobileFormatAction(MobileFormatAction.CODE, onRequestImagePicker = {})
+            val blocks = controller.state.value.editorState!!.note.blocks
+            assertEquals(3, blocks.size)
+            assertEquals(BlockId("b-top"), blocks[0].id)
+            assertEquals(BlockId("b-ink"), blocks[1].id)
+            assertTrue(blocks[2] is CodeBlock)
+        } finally {
+            controller.close()
+        }
+    }
+
     private open class UnauthorizedTransport : DriveTransport {
         override suspend fun ensureFolder(accessToken: String, name: String, parentId: String?): String =
             throw DriveTransportException.Unauthorized()

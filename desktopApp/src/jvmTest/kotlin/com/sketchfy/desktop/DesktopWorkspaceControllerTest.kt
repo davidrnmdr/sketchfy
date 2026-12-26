@@ -1056,4 +1056,50 @@ class DesktopWorkspaceControllerTest {
             driver.close()
         }
     }
+
+    @Test
+    fun `entering or loading a note does not auto-focus its first block`() = withTempVault { vaultDir ->
+        val driver = DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db"))
+        val repo = NoteRepository(db = SketchfyDatabase(driver), clock = { 1_000L })
+        val noteA = Note(
+            id = NoteId("n-a"),
+            parentNoteId = null,
+            title = "Note A",
+            sortOrder = 0.0,
+            blocks = listOf(TextBlock(BlockId("a1"), TextStyle.PARAGRAPH, 1_000L, "First")),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+        )
+        val noteB = Note(
+            id = NoteId("n-b"),
+            parentNoteId = null,
+            title = "Note B",
+            sortOrder = 1.0,
+            blocks = listOf(
+                TextBlock(BlockId("b1"), TextStyle.PARAGRAPH, 1_000L, "Top"),
+                com.sketchfy.domain.model.InkCanvasBlock(BlockId("b2"), 1_000L, CanvasId("c-1")),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+        )
+        repo.saveNote(noteA)
+        repo.saveNote(noteB)
+
+        val controller = DesktopWorkspaceController(
+            repository = repo,
+            imageAssetStore = JvmImageAssetStore(vaultDir),
+        )
+        try {
+            // Initial workspace load should not auto-focus any block
+            assertNull(controller.state.value.editorState?.focusedBlockId)
+
+            // Entering Note B should not auto-focus its first block
+            controller.selectNote(NoteId("n-b"))
+            assertEquals(NoteId("n-b"), controller.state.value.editorState?.note?.id)
+            assertNull(controller.state.value.editorState?.focusedBlockId)
+        } finally {
+            controller.close()
+            driver.close()
+        }
+    }
 }

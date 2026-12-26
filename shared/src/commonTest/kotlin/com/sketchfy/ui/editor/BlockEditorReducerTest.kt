@@ -15,8 +15,10 @@ import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class BlockEditorReducerTest {
 
@@ -328,6 +330,18 @@ class BlockEditorReducerTest {
         val cleared = BlockEditorReducer.reduce(missingSection, EditorAction.DismissBanner, allNotes, nowMs = 815L)
         assertNull(cleared.bannerMessage)
 
+        // Entering a whole note (sectionId == null) must NOT auto-focus its first block
+        val wholeNote = BlockEditorReducer.reduce(
+            state = initial,
+            action = EditorAction.NavigateToTarget(NoteId("n-2"), null),
+            allNotes = allNotes,
+            nowMs = 818L,
+        )
+        assertEquals(target, wholeNote.note)
+        assertNull(wholeNote.focusedBlockId)
+        assertNull(wholeNote.highlightSectionId)
+        assertNull(missingSection.focusedBlockId)
+
         // Missing or trashed note keeps current note and sets banner
         val missingNote = BlockEditorReducer.reduce(
             state = initial,
@@ -505,6 +519,43 @@ class BlockEditorReducerTest {
         assertEquals(5_000L, inserted.note.blocks[1].updatedAtEpochMs)
         assertEquals(5_000L, inserted.note.updatedAtEpochMs)
         assertEquals(BlockId("b2"), inserted.focusedBlockId)
+    }
+
+    @Test
+    fun insertingInkFromSoleBlankBlockReplacesAnchorAndSubsequentInsertsAppendBelow() {
+        val blankFirst = textBlock("b1", "")
+        val initial = BlockEditorState(note = note("n1", "Math", listOf(blankFirst)), focusedBlockId = BlockId("b1"))
+        val ink = InkCanvasBlock(BlockId("ink-1"), 0L, CanvasId("c-1"))
+
+        assertTrue(isBottomAlignedGutterBlock(ink))
+        assertFalse(isBottomAlignedGutterBlock(blankFirst))
+        assertTrue(shouldReplaceBlankAnchor(isSoleBlock = true, anchor = blankFirst, inserted = ink))
+        assertFalse(shouldReplaceBlankAnchor(isSoleBlock = true, anchor = blankFirst, inserted = textBlock("t2", "")))
+
+        val withInk = BlockEditorReducer.reduce(
+            state = initial,
+            action = EditorAction.InsertBlockAfter(
+                afterBlockId = blankFirst.id,
+                block = ink,
+                replaceBlankAnchor = shouldReplaceBlankAnchor(true, blankFirst, ink),
+            ),
+            allNotes = listOf(initial.note),
+            nowMs = 6_000L,
+        )
+        // No phantom empty text block left above the ink canvas
+        assertEquals(listOf(BlockId("ink-1")), withInk.note.blocks.map { it.id })
+
+        val belowInk = BlockEditorReducer.reduce(
+            state = withInk,
+            action = EditorAction.InsertBlockAfter(
+                afterBlockId = BlockId("ink-1"),
+                block = textBlock("b2", "Notes below ink"),
+                replaceBlankAnchor = shouldReplaceBlankAnchor(true, ink, textBlock("b2", "Notes below ink")),
+            ),
+            allNotes = listOf(withInk.note),
+            nowMs = 6_100L,
+        )
+        assertEquals(listOf(BlockId("ink-1"), BlockId("b2")), belowInk.note.blocks.map { it.id })
     }
 
     @Test

@@ -88,6 +88,7 @@ sealed interface EditorAction {
     data class InsertBlockAfter(
         val afterBlockId: BlockId?,
         val block: Block,
+        val replaceBlankAnchor: Boolean = false,
     ) : EditorAction
 
     data class InsertImageBlock(
@@ -156,7 +157,7 @@ object BlockEditorReducer {
         is EditorAction.InsertBlockAfter -> if (!allowInsertInkCanvas && action.block is InkCanvasBlock) {
             state
         } else {
-            insertBlockAfter(state, action.afterBlockId, action.block, nowMs)
+            insertBlockAfter(state, action.afterBlockId, action.block, nowMs, action.replaceBlankAnchor)
         }
 
         is EditorAction.InsertImageBlock -> {
@@ -709,7 +710,7 @@ object BlockEditorReducer {
         if (targetSectionId == null) {
             return state.copy(
                 note = targetNote,
-                focusedBlockId = targetNote.blocks.firstOrNull()?.id,
+                focusedBlockId = null,
                 highlightSectionId = null,
                 popup = null,
                 bannerMessage = null,
@@ -732,7 +733,7 @@ object BlockEditorReducer {
         } else {
             state.copy(
                 note = targetNote,
-                focusedBlockId = targetNote.blocks.firstOrNull()?.id,
+                focusedBlockId = null,
                 highlightSectionId = null,
                 popup = null,
                 bannerMessage = MISSING_SECTION_BANNER,
@@ -793,14 +794,19 @@ object BlockEditorReducer {
         afterBlockId: BlockId?,
         block: Block,
         nowMs: Long,
+        replaceBlankAnchor: Boolean = false,
     ): BlockEditorState {
         val stamped = block.withUpdatedAt(nowMs)
         val blocks = state.note.blocks.toMutableList()
         val afterIndex = afterBlockId?.let { id -> blocks.indexOfFirst { it.id == id } } ?: -1
-        if (afterIndex == -1) {
-            blocks.add(stamped)
-        } else {
-            blocks.add(afterIndex + 1, stamped)
+        val anchorIsSoleBlankText = replaceBlankAnchor &&
+            blocks.size == 1 &&
+            afterIndex == 0 &&
+            (blocks[0] as? TextBlock)?.text?.isBlank() == true
+        when {
+            anchorIsSoleBlankText -> blocks[0] = stamped
+            afterIndex == -1 -> blocks.add(stamped)
+            else -> blocks.add(afterIndex + 1, stamped)
         }
         return state.copy(
             note = state.note.copy(blocks = blocks, updatedAtEpochMs = nowMs),
