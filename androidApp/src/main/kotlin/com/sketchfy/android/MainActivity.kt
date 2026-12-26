@@ -63,26 +63,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.cash.sqldelight.db.SqlDriver
-import com.sketchfy.android.auth.AndroidEncryptedAuthStorage
 import com.sketchfy.android.auth.AndroidOAuthHelper
 import com.sketchfy.android.auth.AndroidOAuthRedirect
 import com.sketchfy.android.ui.MobileFormattingBar
-import com.sketchfy.data.AndroidDriverFactory
-import com.sketchfy.data.AndroidImageAssetStore
-import com.sketchfy.data.AndroidInkCanvasStore
 import com.sketchfy.data.InkCanvasStore
-import com.sketchfy.data.NoteRepository
-import com.sketchfy.db.SketchfyDatabase
 import com.sketchfy.domain.model.BlockId
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.graph.BlobGraphScreen
 import com.sketchfy.ink.ui.InkFocusOverlay
 import com.sketchfy.ink.ui.InkInteractionPolicy
 import com.sketchfy.ink.ui.InlineInkCanvasBlock
-import com.sketchfy.ink.ui.ReadOnlyInkCanvasStore
-import com.sketchfy.sync.DriveSyncEngine
-import com.sketchfy.sync.KtorDriveTransport
 import com.sketchfy.ui.editor.ImportedImagePayload
 import com.sketchfy.ui.editor.MAX_IMAGE_IMPORT_BYTES
 import com.sketchfy.ui.editor.NoteEditorScreen
@@ -93,10 +83,9 @@ import com.sketchfy.ui.theme.SketchfyTheme
 import com.sketchfy.ui.trash.TrashScreen
 import com.sketchfy.ui.tree.NoteTreeSidebar
 import com.sketchfy.ui.tree.buildVisibleTree
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -109,17 +98,16 @@ import java.util.concurrent.atomic.AtomicReference
 
 private const val MANTLE_ARGB = 0xFF181825.toInt()
 private const val TOAST_DURATION_MS = 3_500L
+private const val CUSTOM_TAB_RETURN_GRACE_MS = 400L
 private val SYNC_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
 class MainActivity : ComponentActivity() {
-    private lateinit var driver: SqlDriver
-    private lateinit var httpClient: HttpClient
-    private lateinit var oauthHelper: AndroidOAuthHelper
-    private lateinit var controller: AndroidWorkspaceController
-    private lateinit var readOnlyInkStore: InkCanvasStore
+    private val app: SketchfyApplication
+        get() = application as SketchfyApplication
 
-    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainUiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val pendingImageAfterBlockId = AtomicReference<BlockId?>(null)
+    private var customTabDismissCheckJob: Job? = null
 
     private val pickImageLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -137,51 +125,19 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
-        val vaultDir = AndroidDriverFactory.resolveVaultDir(this)
-        driver = AndroidDriverFactory.createDriver(this)
-        httpClient = HttpClient(OkHttp)
-        oauthHelper = AndroidOAuthHelper(http = httpClient)
-
-        val db = SketchfyDatabase(driver)
-        val repository = NoteRepository(db = db, clock = System::currentTimeMillis)
-        val controllerRef = AtomicReference<AndroidWorkspaceController?>(null)
-
-        // Android UI is strictly read-only for Ink; only DriveSyncEngine holds the writable store.
-        val writableInkStore = AndroidInkCanvasStore(vaultDir = vaultDir, onDirty = null)
-        readOnlyInkStore = ReadOnlyInkCanvasStore(writableInkStore)
-
-        val imageStore = AndroidImageAssetStore(
-            vaultDir = vaultDir,
-            onDirty = { imageId, ext ->
-                repository.markEntityDirty(DriveSyncEngine.ENTITY_TYPE_IMAGE, "${imageId.value}.$ext")
-                controllerRef.get()?.notifyLocalMutation()
-            },
-        )
-        val authStorage = AndroidEncryptedAuthStorage(this)
-
-        controller = AndroidWorkspaceController(
-            repository = repository,
-            imageAssetStore = imageStore,
-            syncDependencies = AndroidSyncDependencies(
-                writableInkStore = writableInkStore,
-                tokenStore = authStorage,
-                loadOAuthConfig = authStorage::loadOAuthConfig,
-                saveClientId = authStorage::saveClientId,
-                transportFactory = { config -> KtorDriveTransport(http = httpClient, clientConfig = config) },
-                signInWithCustomTab = { clientId -> oauthHelper.signIn(this, clientId) },
-                cancelPendingSignIn = oauthHelper::cancelPending,
-            ),
-        )
-        controllerRef.set(controller)
-
-        oauthHelper.handleRedirectIntent(intent)
+        app.oauthHelper.handleRedirectIntent(intent)
 
         setContent {
             SketchfyTheme {
                 SketchfyAndroidShell(
-                    controller = controller,
-                    readOnlyInkStore = readOnlyInkStore,
+                    controller = app.controller,
+                    readOnlyInkStore = app.readOnlyInkStore,
                     onLaunchPhotoPicker = { afterBlockId -> launchPhotoPicker(afterBlockId) },
+                    onStartSignIn = { clientId ->
+                        app.controller.signInWithGoogle(clientId) { authUrl ->
+                            AndroidOAuthHelper.openChromeCustomTab(this, authUrl)
+                        }
+                    },
                 )
             }
         }
@@ -190,32 +146,32 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        oauthHelper.handleRedirectIntent(intent)
+        if (app.oauthHelper.handleRedirectIntent(intent)) {
+            customTabDismissCheckJob?.cancel()
+            customTabDismissCheckJob = null
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        app.oauthHelper.markCustomTabBackgrounded()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (app.oauthHelper.consumeCustomTabReturnWithoutRedirect()) {
+            customTabDismissCheckJob?.cancel()
+            customTabDismissCheckJob = mainUiScope.launch {
+                delay(CUSTOM_TAB_RETURN_GRACE_MS)
+                if (app.oauthHelper.hasPendingSignIn) {
+                    app.controller.cancelSignIn("Google sign-in was cancelled")
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
-        activityScope.cancel()
-        if (::controller.isInitialized) {
-            try {
-                controller.close()
-            } catch (_: Throwable) {
-                // Best-effort cleanup on shutdown.
-            }
-        }
-        if (::httpClient.isInitialized) {
-            try {
-                httpClient.close()
-            } catch (_: Throwable) {
-                // Best-effort cleanup on shutdown.
-            }
-        }
-        if (::driver.isInitialized) {
-            try {
-                driver.close()
-            } catch (_: Throwable) {
-                // Best-effort cleanup on shutdown.
-            }
-        }
+        mainUiScope.cancel()
         super.onDestroy()
     }
 
@@ -227,8 +183,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun importPickedImageUri(uri: Uri, afterBlockId: BlockId?) {
-        activityScope.launch {
-            val payload = readImagePayload(uri)
+        val resolver = applicationContext.contentResolver
+        val controller = app.controller
+        app.ioScope.launch {
+            val payload = readImagePayload(resolver, uri)
             if (payload == null) {
                 controller.showToast("Unsupported or oversized image (max 15 MB PNG/JPEG/WebP)")
             } else {
@@ -237,9 +195,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun readImagePayload(uri: Uri): ImportedImagePayload? {
+    private fun readImagePayload(
+        resolver: android.content.ContentResolver,
+        uri: Uri,
+    ): ImportedImagePayload? {
         return try {
-            val bytes = contentResolver.openInputStream(uri)?.use { input ->
+            val bytes = resolver.openInputStream(uri)?.use { input ->
                 val out = ByteArrayOutputStream()
                 val buffer = ByteArray(16 * 1024)
                 var total = 0
@@ -255,7 +216,7 @@ class MainActivity : ComponentActivity() {
 
             if (bytes.isEmpty()) return null
             val mimeType = detectImageMimeFromBytes(bytes)
-                ?: contentResolver.getType(uri)?.trim()?.lowercase()
+                ?: resolver.getType(uri)?.trim()?.lowercase()
                 ?: return null
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -301,6 +262,7 @@ private fun SketchfyAndroidShell(
     controller: AndroidWorkspaceController,
     readOnlyInkStore: InkCanvasStore,
     onLaunchPhotoPicker: (BlockId?) -> Unit,
+    onStartSignIn: (String) -> Unit,
 ) {
     val state by controller.state.collectAsState()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -477,6 +439,7 @@ private fun SketchfyAndroidShell(
                                         onRequestImagePicker = { afterBlockId ->
                                             onLaunchPhotoPicker(afterBlockId)
                                         },
+                                        allowInsertInkCanvas = false,
                                         modifier = Modifier.weight(1f),
                                     )
 
@@ -541,7 +504,8 @@ private fun SketchfyAndroidShell(
             AndroidSyncSettingsModal(
                 syncState = state.syncState,
                 onSaveClientId = { controller.saveClientId(it) },
-                onSignIn = { controller.signInWithGoogle(it) },
+                onSignIn = onStartSignIn,
+                onCancelSignIn = { controller.cancelSignIn("Google sign-in cancelled") },
                 onSignOut = { controller.signOut() },
                 onSyncNow = { controller.syncNow() },
                 onDismiss = { controller.closeSettings() },
@@ -651,6 +615,7 @@ private fun AndroidSyncSettingsModal(
     syncState: AndroidSyncState,
     onSaveClientId: (String) -> Unit,
     onSignIn: (String) -> Unit,
+    onCancelSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onSyncNow: () -> Unit,
     onDismiss: () -> Unit,
@@ -793,24 +758,31 @@ private fun AndroidSyncSettingsModal(
                             onClick = { onSaveClientId(clientIdState.text.toString()) },
                         )
                         Spacer(modifier = Modifier.weight(1f))
-                        if (syncState.isSignedIn && syncState.status != AndroidSyncStatus.AUTH_REQUIRED) {
+                        if (syncState.isSigningIn) {
+                            ModalActionChip(
+                                label = "Cancel",
+                                accent = CatppuccinMocha.Red,
+                                enabled = true,
+                                onClick = onCancelSignIn,
+                            )
+                        } else if (syncState.isSignedIn && syncState.status != AndroidSyncStatus.AUTH_REQUIRED) {
                             ModalActionChip(
                                 label = if (syncState.status == AndroidSyncStatus.SYNCING) "Syncing…" else "Sync Now",
                                 accent = CatppuccinMocha.Blue,
-                                enabled = syncState.status != AndroidSyncStatus.SYNCING && !syncState.isSigningIn,
+                                enabled = syncState.status != AndroidSyncStatus.SYNCING,
                                 onClick = onSyncNow,
                             )
                             ModalActionChip(
                                 label = "Sign Out",
                                 accent = CatppuccinMocha.Red,
-                                enabled = !syncState.isSigningIn,
+                                enabled = true,
                                 onClick = onSignOut,
                             )
                         } else {
                             ModalActionChip(
-                                label = if (syncState.isSigningIn) "Waiting…" else "Sign in with Google",
+                                label = "Sign in with Google",
                                 accent = CatppuccinMocha.Mauve,
-                                enabled = !syncState.isSigningIn,
+                                enabled = true,
                                 onClick = { onSignIn(clientIdState.text.toString()) },
                             )
                         }

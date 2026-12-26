@@ -56,6 +56,7 @@ kotlin {
             getByName("androidMain").dependencies {
                 implementation(libs.sqldelight.android.driver)
                 implementation(libs.androidx.sqlite)
+                implementation(libs.requery.sqlite.android)
             }
         }
     }

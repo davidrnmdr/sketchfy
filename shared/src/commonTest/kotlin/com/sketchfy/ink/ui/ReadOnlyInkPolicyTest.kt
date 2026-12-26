@@ -1,13 +1,23 @@
 package com.sketchfy.ink.ui
 
+import com.sketchfy.data.InkCanvasStore
+import com.sketchfy.domain.model.BlockId
 import com.sketchfy.domain.model.CanvasId
+import com.sketchfy.domain.model.InkCanvasBlock
 import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.Note
+import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.PaperBackground
 import com.sketchfy.domain.model.Stroke
 import com.sketchfy.domain.model.StrokeId
 import com.sketchfy.domain.model.StrokePoint
 import com.sketchfy.domain.model.StrokeTool
-import com.sketchfy.data.InkCanvasStore
+import com.sketchfy.domain.model.TextBlock
+import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.ui.editor.BlockEditorReducer
+import com.sketchfy.ui.editor.BlockEditorState
+import com.sketchfy.ui.editor.EditorAction
+import com.sketchfy.ui.editor.SlashCommand
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -75,5 +85,52 @@ class ReadOnlyInkPolicyTest {
 
         assertEquals(0, saveCount)
         assertEquals(0, deleteCount)
+    }
+
+    @Test
+    fun `BlockEditorReducer disables ink slash command and ink block insertion when allowInsertInkCanvas is false`() {
+        assertTrue(SlashCommand.INK in BlockEditorReducer.matchingSlashCommands("", allowInsertInkCanvas = true))
+        assertFalse(SlashCommand.INK in BlockEditorReducer.matchingSlashCommands("", allowInsertInkCanvas = false))
+        assertTrue(BlockEditorReducer.matchingSlashCommands("ink", allowInsertInkCanvas = false).isEmpty())
+
+        val textBlockId = BlockId("blk-1")
+        val note = Note(
+            id = NoteId("note-ro"),
+            parentNoteId = null,
+            title = "Android Note",
+            sortOrder = 0.0,
+            blocks = listOf(TextBlock(textBlockId, TextStyle.PARAGRAPH, 100L, "")),
+            createdAtEpochMs = 100L,
+            updatedAtEpochMs = 100L,
+        )
+        val initial = BlockEditorState(note = note, focusedBlockId = textBlockId)
+
+        val typedSlashInk = BlockEditorReducer.reduce(
+            state = initial,
+            action = EditorAction.UpdateBlockText(textBlockId, "/ink", cursorOffset = 4),
+            allNotes = listOf(note),
+            nowMs = 200L,
+            allowInsertInkCanvas = false,
+        )
+        val confirmed = BlockEditorReducer.reduce(
+            state = typedSlashInk,
+            action = EditorAction.PopupConfirm,
+            allNotes = listOf(note),
+            nowMs = 300L,
+            allowInsertInkCanvas = false,
+        )
+        assertTrue(confirmed.note.blocks.none { it is InkCanvasBlock })
+
+        val attemptedInsert = BlockEditorReducer.reduce(
+            state = initial,
+            action = EditorAction.InsertBlockAfter(
+                afterBlockId = textBlockId,
+                block = InkCanvasBlock(BlockId("blk-ink"), 400L, CanvasId("c-blocked")),
+            ),
+            allNotes = listOf(note),
+            nowMs = 400L,
+            allowInsertInkCanvas = false,
+        )
+        assertEquals(initial, attemptedInsert)
     }
 }

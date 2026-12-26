@@ -18,9 +18,10 @@ import com.sketchfy.sync.TokenStore
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -177,8 +178,8 @@ class AndroidEncryptedAuthStorage(context: Context) : TokenStore {
 
 class AndroidOAuthHelper(
     private val http: HttpClient,
-    private val launchCustomTab: (Activity, String) -> Unit = ::openChromeCustomTab,
     private val timeoutMs: Long = DEFAULT_AUTH_TIMEOUT_MS,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
 ) {
     private data class PendingAuthSession(
         val expectedScheme: String,
@@ -186,14 +187,18 @@ class AndroidOAuthHelper(
         val codeVerifier: String,
         val redirectUri: String,
         val deferredCode: CompletableDeferred<Result<String>>,
+        var customTabBackgrounded: Boolean = false,
     )
 
     private val lock = Any()
     private var pendingSession: PendingAuthSession? = null
 
+    val hasPendingSignIn: Boolean
+        get() = synchronized(lock) { pendingSession?.deferredCode?.isActive == true }
+
     suspend fun signIn(
-        activity: Activity,
         clientId: String,
+        launchBrowser: (authUrl: String) -> Unit,
     ): Result<OAuthTokens> {
         val trimmedId = clientId.trim()
         if (trimmedId.isEmpty()) {
@@ -221,7 +226,9 @@ class AndroidOAuthHelper(
         )
 
         synchronized(lock) {
-            pendingSession?.deferredCode?.cancel()
+            pendingSession?.deferredCode?.complete(
+                Result.failure(IllegalStateException("Superseded by a new sign-in attempt")),
+            )
             pendingSession = session
         }
 
@@ -233,13 +240,17 @@ class AndroidOAuthHelper(
                 state = expectedState,
             )
 
-            withContext(Dispatchers.Main) {
-                launchCustomTab(activity, authUrl)
+            withContext(mainDispatcher) {
+                launchBrowser(authUrl)
             }
 
-            val authCode = withTimeout(timeoutMs) {
+            // Use withTimeoutOrNull so timeout returns Result.failure rather than throwing
+            // TimeoutCancellationException (a CancellationException subclass) and cancelling the caller.
+            val callbackResult = withTimeoutOrNull(timeoutMs) {
                 deferredCode.await()
-            }.getOrElse { error ->
+            } ?: return Result.failure(IllegalStateException("Google sign-in timed out"))
+
+            val authCode = callbackResult.getOrElse { error ->
                 return Result.failure(error)
             }
 
@@ -266,23 +277,51 @@ class AndroidOAuthHelper(
 
     fun handleRedirectIntent(intent: Intent?): Boolean {
         val uri: Uri = intent?.data ?: return false
-        val session = synchronized(lock) { pendingSession } ?: return false
-        val outcome = AndroidOAuthRedirect.parseCallback(
+        return handleCallback(
             scheme = uri.scheme,
             path = uri.path,
             code = uri.getQueryParameter("code"),
             state = uri.getQueryParameter("state"),
             error = uri.getQueryParameter("error"),
             errorDescription = uri.getQueryParameter("error_description"),
+        )
+    }
+
+    internal fun handleCallback(
+        scheme: String?,
+        path: String?,
+        code: String?,
+        state: String?,
+        error: String?,
+        errorDescription: String?,
+    ): Boolean {
+        val session = synchronized(lock) { pendingSession } ?: return false
+        val outcome = AndroidOAuthRedirect.parseCallback(
+            scheme = scheme,
+            path = path,
+            code = code,
+            state = state,
+            error = error,
+            errorDescription = errorDescription,
             expectedScheme = session.expectedScheme,
             expectedState = session.expectedState,
         )
         return when (outcome) {
             is OAuthCallbackOutcome.AuthorizationCode -> {
+                synchronized(lock) {
+                    if (pendingSession === session) {
+                        session.customTabBackgrounded = false
+                    }
+                }
                 session.deferredCode.complete(Result.success(outcome.code))
                 true
             }
             is OAuthCallbackOutcome.Failure -> {
+                synchronized(lock) {
+                    if (pendingSession === session) {
+                        session.customTabBackgrounded = false
+                    }
+                }
                 session.deferredCode.complete(Result.failure(IllegalStateException(outcome.reason)))
                 true
             }
@@ -290,15 +329,39 @@ class AndroidOAuthHelper(
         }
     }
 
-    fun cancelPending() {
+    fun markCustomTabBackgrounded() {
         synchronized(lock) {
-            pendingSession?.deferredCode?.cancel()
+            if (pendingSession?.deferredCode?.isActive == true) {
+                pendingSession?.customTabBackgrounded = true
+            }
+        }
+    }
+
+    fun consumeCustomTabReturnWithoutRedirect(): Boolean = synchronized(lock) {
+        val session = pendingSession
+        if (session != null && session.deferredCode.isActive && session.customTabBackgrounded) {
+            session.customTabBackgrounded = false
+            true
+        } else {
+            false
+        }
+    }
+
+    fun cancelPending(reason: String? = null) {
+        val session = synchronized(lock) {
+            val current = pendingSession
             pendingSession = null
+            current
+        } ?: return
+        if (reason != null) {
+            session.deferredCode.complete(Result.failure(IllegalStateException(reason)))
+        } else {
+            session.deferredCode.cancel()
         }
     }
 
     companion object {
-        private fun openChromeCustomTab(activity: Activity, url: String) {
+        fun openChromeCustomTab(activity: Activity, url: String) {
             val darkColors = CustomTabColorSchemeParams.Builder()
                 .setToolbarColor(MANTLE_TOOLBAR_ARGB)
                 .setNavigationBarColor(MANTLE_TOOLBAR_ARGB)

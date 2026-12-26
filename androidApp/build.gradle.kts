@@ -88,6 +88,12 @@ if (!hasAndroidSdk) {
                 excludes += "/META-INF/{AL2.0,LGPL2.1}"
             }
         }
+
+        testOptions {
+            unitTests.all { test ->
+                test.jvmArgs("--enable-native-access=ALL-UNNAMED")
+            }
+        }
     }
 
     dependencies {
@@ -107,5 +113,6 @@ if (!hasAndroidSdk) {
         add("testImplementation", libs.junit4)
         add("testImplementation", kotlin("test"))
         add("testImplementation", libs.ktor.client.mock)
+        add("testImplementation", libs.sqldelight.sqlite.driver)
     }
 }

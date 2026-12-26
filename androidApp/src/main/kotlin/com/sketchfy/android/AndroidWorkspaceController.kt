@@ -7,6 +7,7 @@ import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.data.ResolvedLink
 import com.sketchfy.data.SearchHit
+import com.sketchfy.domain.model.Block
 import com.sketchfy.domain.model.BlockId
 import com.sketchfy.domain.model.CodeBlock
 import com.sketchfy.domain.model.HeadingBlock
@@ -76,8 +77,8 @@ data class AndroidSyncDependencies(
     val loadOAuthConfig: () -> GoogleOAuthConfig?,
     val saveClientId: (String) -> Unit,
     val transportFactory: (GoogleOAuthConfig) -> DriveTransport,
-    val signInWithCustomTab: suspend (clientId: String) -> Result<OAuthTokens>,
-    val cancelPendingSignIn: () -> Unit = {},
+    val signInWithBrowser: suspend (clientId: String, launchBrowser: (String) -> Unit) -> Result<OAuthTokens>,
+    val cancelPendingSignIn: (reason: String?) -> Unit = {},
     val debounceMs: Long = DEFAULT_SYNC_DEBOUNCE_MS,
     val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 )
@@ -117,6 +118,7 @@ class AndroidWorkspaceController(
     private val syncJobLock = Any()
     private val authLock = Any()
     private val authGeneration = AtomicLong(0L)
+    private val signInGeneration = AtomicLong(0L)
     private var debounceJob: Job? = null
     private var activeSyncJob: Job? = null
     private var activeSignInJob: Job? = null
@@ -140,6 +142,7 @@ class AndroidWorkspaceController(
                 allNotes = current.activeNotes,
                 nowMs = clock(),
                 newBlockId = newBlockId,
+                allowInsertInkCanvas = false,
             )
 
             val noteChanged = nextEditor.note.id == currentEditor.note.id &&
@@ -209,6 +212,7 @@ class AndroidWorkspaceController(
                     allNotes = freshActiveNotes,
                     nowMs = clock(),
                     newBlockId = newBlockId,
+                    allowInsertInkCanvas = false,
                 )
                 current.copy(activeNotes = freshActiveNotes, editorState = updatedEditor)
             }
@@ -225,6 +229,7 @@ class AndroidWorkspaceController(
                 allNotes = freshActiveNotes,
                 nowMs = clock(),
                 newBlockId = newBlockId,
+                allowInsertInkCanvas = false,
             )
             current.copy(
                 activeNotes = freshActiveNotes,
@@ -493,12 +498,16 @@ class AndroidWorkspaceController(
         }
     }
 
-    fun signInWithGoogle(clientIdInput: String): Job? {
+    fun signInWithGoogle(
+        clientIdInput: String,
+        launchBrowser: (String) -> Unit,
+    ): Job? {
         if (_state.value.syncState.isSigningIn) return null
         val effectiveId = clientIdInput.trim().ifEmpty { syncDependencies.loadOAuthConfig()?.clientId.orEmpty() }
         if (!saveClientId(effectiveId)) return null
 
-        val signInGen = authGeneration.get()
+        val authGen = authGeneration.get()
+        val currentSignInGen = signInGeneration.get()
         _state.update { current ->
             current.copy(
                 syncState = current.syncState.copy(
@@ -510,49 +519,76 @@ class AndroidWorkspaceController(
         }
 
         val job = syncScope.launch {
-            val result = syncDependencies.signInWithCustomTab(effectiveId)
-            var shouldRunInitialSync = false
-            var syncGenForInitial = signInGen
-            result.fold(
-                onSuccess = { tokens ->
-                    synchronized(authLock) {
-                        if (authGeneration.get() != signInGen) return@synchronized
-                        syncDependencies.tokenStore.save(tokens)
-                        syncGenForInitial = authGeneration.get()
-                        shouldRunInitialSync = true
+            try {
+                val result = syncDependencies.signInWithBrowser(effectiveId, launchBrowser)
+                var shouldRunInitialSync = false
+                var syncGenForInitial = authGen
+                result.fold(
+                    onSuccess = { tokens ->
+                        synchronized(authLock) {
+                            if (authGeneration.get() != authGen || signInGeneration.get() != currentSignInGen) {
+                                return@synchronized
+                            }
+                            syncDependencies.tokenStore.save(tokens)
+                            syncGenForInitial = authGeneration.get()
+                            shouldRunInitialSync = true
+                            _state.update { current ->
+                                current.copy(
+                                    syncState = current.syncState.copy(
+                                        isSigningIn = false,
+                                        isSignedIn = true,
+                                        isConfigured = true,
+                                        status = AndroidSyncStatus.IDLE,
+                                        statusMessage = "Signed in. Starting sync…",
+                                    ),
+                                )
+                            }
+                        }
+                        if (shouldRunInitialSync) {
+                            syncMutex.withLock {
+                                runSyncLocked(isBackground = false, expectedAuthGeneration = syncGenForInitial)
+                            }
+                        }
+                    },
+                    onFailure = { error ->
+                        synchronized(authLock) {
+                            if (authGeneration.get() != authGen || signInGeneration.get() != currentSignInGen) {
+                                return@synchronized
+                            }
+                            val hasTokens = syncDependencies.tokenStore.load() != null
+                            _state.update { current ->
+                                current.copy(
+                                    syncState = current.syncState.copy(
+                                        isSigningIn = false,
+                                        isSignedIn = hasTokens,
+                                        status = AndroidSyncStatus.ERROR,
+                                        statusMessage = error.message ?: "Google sign-in failed",
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                )
+            } finally {
+                synchronized(authLock) {
+                    if (authGeneration.get() == authGen &&
+                        signInGeneration.get() == currentSignInGen &&
+                        _state.value.syncState.isSigningIn
+                    ) {
+                        val hasTokens = syncDependencies.tokenStore.load() != null
                         _state.update { current ->
                             current.copy(
                                 syncState = current.syncState.copy(
                                     isSigningIn = false,
-                                    isSignedIn = true,
-                                    isConfigured = true,
-                                    status = AndroidSyncStatus.IDLE,
-                                    statusMessage = "Signed in. Starting sync…",
+                                    isSignedIn = hasTokens,
+                                    status = if (hasTokens) AndroidSyncStatus.IDLE else AndroidSyncStatus.SIGNED_OUT,
+                                    statusMessage = "Sign-in cancelled",
                                 ),
                             )
                         }
                     }
-                    if (shouldRunInitialSync) {
-                        syncMutex.withLock {
-                            runSyncLocked(isBackground = false, expectedAuthGeneration = syncGenForInitial)
-                        }
-                    }
-                },
-                onFailure = { error ->
-                    synchronized(authLock) {
-                        if (authGeneration.get() != signInGen) return@synchronized
-                        _state.update { current ->
-                            current.copy(
-                                syncState = current.syncState.copy(
-                                    isSigningIn = false,
-                                    status = AndroidSyncStatus.ERROR,
-                                    statusMessage = error.message ?: "Google sign-in failed",
-                                ),
-                            )
-                        }
-                    }
-                },
-            )
+                }
+            }
         }
         synchronized(syncJobLock) {
             activeSignInJob = job
@@ -560,12 +596,36 @@ class AndroidWorkspaceController(
         return job
     }
 
+    fun cancelSignIn(reason: String = "Sign-in cancelled") {
+        synchronized(authLock) {
+            signInGeneration.incrementAndGet()
+            val hasTokens = syncDependencies.tokenStore.load() != null
+            _state.update { current ->
+                if (!current.syncState.isSigningIn) return@update current
+                current.copy(
+                    syncState = current.syncState.copy(
+                        isSigningIn = false,
+                        isSignedIn = hasTokens,
+                        status = if (hasTokens) AndroidSyncStatus.IDLE else AndroidSyncStatus.SIGNED_OUT,
+                        statusMessage = reason,
+                    ),
+                )
+            }
+        }
+        synchronized(syncJobLock) {
+            activeSignInJob?.cancel()
+            activeSignInJob = null
+        }
+        syncDependencies.cancelPendingSignIn(reason)
+    }
+
     fun signOut() {
-        syncDependencies.cancelPendingSignIn()
+        syncDependencies.cancelPendingSignIn(null)
         cancelPendingAndActiveSyncJobs()
         val config = syncDependencies.loadOAuthConfig()
         synchronized(authLock) {
             authGeneration.incrementAndGet()
+            signInGeneration.incrementAndGet()
             syncDependencies.tokenStore.clear()
             _state.update { current ->
                 current.copy(
@@ -589,14 +649,19 @@ class AndroidWorkspaceController(
         }
         val expectedGen = authGeneration.get()
         val job = syncScope.launch {
-            syncMutex.withLock {
-                runSyncLocked(isBackground = isBackground, expectedAuthGeneration = expectedGen)
-            }
+            syncNowAndAwait(isBackground = isBackground, expectedAuthGeneration = expectedGen)
         }
         synchronized(syncJobLock) {
             activeSyncJob = job
         }
         return job
+    }
+
+    suspend fun syncNowAndAwait(
+        isBackground: Boolean = false,
+        expectedAuthGeneration: Long = authGeneration.get(),
+    ): SyncResult? = syncMutex.withLock {
+        runSyncLocked(isBackground = isBackground, expectedAuthGeneration = expectedAuthGeneration)
     }
 
     fun notifyLocalMutation() {
@@ -666,13 +731,13 @@ class AndroidWorkspaceController(
     }
 
     fun close() {
-        syncDependencies.cancelPendingSignIn()
+        syncDependencies.cancelPendingSignIn(null)
         cancelPendingAndActiveSyncJobs()
         syncScope.cancel()
     }
 
     private fun insertOrConvertHeading(
-        focusedBlock: com.sketchfy.domain.model.Block?,
+        focusedBlock: Block?,
         anchorId: BlockId?,
         level: Int,
     ) {
@@ -695,7 +760,7 @@ class AndroidWorkspaceController(
     }
 
     private fun insertMathTemplate(
-        focusedBlock: com.sketchfy.domain.model.Block?,
+        focusedBlock: Block?,
         anchorId: BlockId?,
     ) {
         when (focusedBlock) {
@@ -726,7 +791,7 @@ class AndroidWorkspaceController(
     }
 
     private fun insertOrConvertCode(
-        focusedBlock: com.sketchfy.domain.model.Block?,
+        focusedBlock: Block?,
         anchorId: BlockId?,
     ) {
         if (focusedBlock is TextBlock && focusedBlock.text.isBlank()) {
@@ -748,7 +813,7 @@ class AndroidWorkspaceController(
     }
 
     private fun triggerLinkPicker(
-        focusedBlock: com.sketchfy.domain.model.Block?,
+        focusedBlock: Block?,
         anchorId: BlockId?,
     ) {
         when (focusedBlock) {

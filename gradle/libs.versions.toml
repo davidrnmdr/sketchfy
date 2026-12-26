@@ -12,6 +12,7 @@ androidxCoreKtx = "1.13.1"
 androidxBrowser = "1.8.0"
 androidxSecurityCrypto = "1.1.0"
 androidxSqlite = "2.4.0"
+requerySqliteAndroid = "3.49.0"
 junit4 = "4.13.2"
 
 [libraries]
@@ -34,6 +35,7 @@ androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidx
 androidx-browser = { module = "androidx.browser:browser", version.ref = "androidxBrowser" }
 androidx-security-crypto = { module = "androidx.security:security-crypto", version.ref = "androidxSecurityCrypto" }
 androidx-sqlite = { module = "androidx.sqlite:sqlite", version.ref = "androidxSqlite" }
+requery-sqlite-android = { module = "com.github.requery:sqlite-android", version.ref = "requerySqliteAndroid" }
 junit4 = { module = "junit:junit", version.ref = "junit4" }
 
 [plugins]

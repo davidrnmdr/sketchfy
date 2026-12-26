@@ -141,6 +141,7 @@ object BlockEditorReducer {
         nowMs: Long,
         newBlockId: () -> BlockId = BlockId::new,
         newCanvasId: () -> CanvasId = CanvasId::new,
+        allowInsertInkCanvas: Boolean = true,
     ): BlockEditorState = when (action) {
         is EditorAction.UpdateTitle -> state.copy(
             note = state.note.copy(title = action.title, updatedAtEpochMs = nowMs),
@@ -152,7 +153,11 @@ object BlockEditorReducer {
 
         is EditorAction.UpdateInkBlock -> updateInkBlock(state, action, nowMs)
 
-        is EditorAction.InsertBlockAfter -> insertBlockAfter(state, action.afterBlockId, action.block, nowMs)
+        is EditorAction.InsertBlockAfter -> if (!allowInsertInkCanvas && action.block is InkCanvasBlock) {
+            state
+        } else {
+            insertBlockAfter(state, action.afterBlockId, action.block, nowMs)
+        }
 
         is EditorAction.InsertImageBlock -> {
             val imageBlock = ImageBlock(
@@ -180,11 +185,28 @@ object BlockEditorReducer {
 
         is EditorAction.SplitBlock -> splitBlock(state, action.blockId, action.splitOffset, nowMs, newBlockId)
 
-        EditorAction.PopupMoveUp -> movePopupSelection(state, delta = -1, allNotes = allNotes)
+        EditorAction.PopupMoveUp -> movePopupSelection(
+            state = state,
+            delta = -1,
+            allNotes = allNotes,
+            allowInsertInkCanvas = allowInsertInkCanvas,
+        )
 
-        EditorAction.PopupMoveDown -> movePopupSelection(state, delta = 1, allNotes = allNotes)
+        EditorAction.PopupMoveDown -> movePopupSelection(
+            state = state,
+            delta = 1,
+            allNotes = allNotes,
+            allowInsertInkCanvas = allowInsertInkCanvas,
+        )
 
-        EditorAction.PopupConfirm -> confirmPopup(state, allNotes, nowMs, newBlockId, newCanvasId)
+        EditorAction.PopupConfirm -> confirmPopup(
+            state = state,
+            allNotes = allNotes,
+            nowMs = nowMs,
+            newBlockId = newBlockId,
+            newCanvasId = newCanvasId,
+            allowInsertInkCanvas = allowInsertInkCanvas,
+        )
 
         EditorAction.PopupDismiss -> state.copy(popup = null, pendingCursorOffset = null)
 
@@ -197,10 +219,18 @@ object BlockEditorReducer {
         EditorAction.ClearPendingImagePicker -> state.copy(pendingImagePickerForBlockId = null)
     }
 
-    fun matchingSlashCommands(query: String): List<SlashCommand> {
+    fun matchingSlashCommands(
+        query: String,
+        allowInsertInkCanvas: Boolean = true,
+    ): List<SlashCommand> {
+        val allowed = if (allowInsertInkCanvas) {
+            SlashCommand.entries
+        } else {
+            SlashCommand.entries.filter { it != SlashCommand.INK }
+        }
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) return SlashCommand.entries
-        return SlashCommand.entries.filter {
+        if (trimmed.isEmpty()) return allowed
+        return allowed.filter {
             it.command.contains(trimmed, ignoreCase = true) ||
                 it.label.contains(trimmed, ignoreCase = true)
         }
@@ -406,10 +436,11 @@ object BlockEditorReducer {
         state: BlockEditorState,
         delta: Int,
         allNotes: List<Note>,
+        allowInsertInkCanvas: Boolean,
     ): BlockEditorState {
         val popup = state.popup ?: return state
         val count = when (popup) {
-            is EditorPopup.SlashMenu -> matchingSlashCommands(popup.query).size
+            is EditorPopup.SlashMenu -> matchingSlashCommands(popup.query, allowInsertInkCanvas).size
             is EditorPopup.LinkPicker -> if (popup.selectedNoteId == null) {
                 matchingLinkNotes(popup.query, allNotes).size
             } else {
@@ -431,9 +462,17 @@ object BlockEditorReducer {
         nowMs: Long,
         newBlockId: () -> BlockId,
         newCanvasId: () -> CanvasId,
+        allowInsertInkCanvas: Boolean,
     ): BlockEditorState = when (val popup = state.popup) {
         null -> state
-        is EditorPopup.SlashMenu -> confirmSlashMenu(state, popup, nowMs, newBlockId, newCanvasId)
+        is EditorPopup.SlashMenu -> confirmSlashMenu(
+            state = state,
+            popup = popup,
+            nowMs = nowMs,
+            newBlockId = newBlockId,
+            newCanvasId = newCanvasId,
+            allowInsertInkCanvas = allowInsertInkCanvas,
+        )
         is EditorPopup.LinkPicker -> confirmLinkPicker(state, popup, allNotes, nowMs)
     }
 
@@ -443,8 +482,9 @@ object BlockEditorReducer {
         nowMs: Long,
         newBlockId: () -> BlockId,
         newCanvasId: () -> CanvasId,
+        allowInsertInkCanvas: Boolean,
     ): BlockEditorState {
-        val candidates = matchingSlashCommands(popup.query)
+        val candidates = matchingSlashCommands(popup.query, allowInsertInkCanvas)
         if (candidates.isEmpty()) return state
 
         val index = state.note.blocks.indexOfFirst { it.id == popup.blockId }

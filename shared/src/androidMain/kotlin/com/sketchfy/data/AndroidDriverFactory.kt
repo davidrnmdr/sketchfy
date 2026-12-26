@@ -9,6 +9,7 @@ import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.ImageId
 import com.sketchfy.domain.model.InkCanvasData
 import com.sketchfy.domain.model.SketchfyJson
+import io.requery.android.database.sqlite.RequerySQLiteOpenHelperFactory
 import kotlinx.serialization.encodeToString
 import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
@@ -26,6 +27,8 @@ object AndroidDriverFactory {
         schema = SketchfyDatabase.Schema,
         context = context.applicationContext,
         name = dbName,
+        // Use Requery's bundled modern SQLite (3.50+ with FTS5 and UPSERT) across API 26+.
+        factory = RequerySQLiteOpenHelperFactory(),
         callback = object : AndroidSqliteDriver.Callback(SketchfyDatabase.Schema) {
             override fun onConfigure(db: SupportSQLiteDatabase) {
                 super.onConfigure(db)

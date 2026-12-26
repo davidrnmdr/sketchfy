@@ -100,6 +100,7 @@ fun NoteEditorScreen(
     allNotes: List<Note> = emptyList(),
     imageAssetStore: ImageAssetStore? = null,
     onRequestImagePicker: ((afterBlockId: BlockId?) -> Unit)? = null,
+    allowInsertInkCanvas: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val latestOnPasteImage by rememberUpdatedState(onPasteImage)
@@ -213,6 +214,7 @@ fun NoteEditorScreen(
                                 val picker = onRequestImagePicker
                                 if (picker != null) picker(block.id) else onPasteImage()
                             },
+                            allowInsertInkCanvas = allowInsertInkCanvas,
                             inkCanvasSlot = inkCanvasSlot,
                             modifier = Modifier.onGloballyPositioned { coords ->
                                 blockYPositions[block.id] = coords.positionInParent().y.toInt()
@@ -368,6 +370,7 @@ private fun EditorBlockRow(
     onPasteImage: () -> Unit,
     onUnfocusTextBlock: () -> Unit,
     onRequestImage: () -> Unit,
+    allowInsertInkCanvas: Boolean,
     inkCanvasSlot: @Composable (InkCanvasBlock) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -420,6 +423,7 @@ private fun EditorBlockRow(
 
             BlockContextMenu(
                 expanded = menuExpanded,
+                allowInsertInkCanvas = allowInsertInkCanvas,
                 onDismiss = { menuExpanded = false },
                 onInsertBlock = { newBlock ->
                     menuExpanded = false
@@ -540,6 +544,7 @@ private fun EditorBlockRow(
             when (activePopup) {
                 is EditorPopup.SlashMenu -> SlashMenuPopup(
                     popup = activePopup,
+                    allowInsertInkCanvas = allowInsertInkCanvas,
                     onSelectIndex = { targetIndex ->
                         selectAndConfirmPopupIndex(activePopup.selectedIndex, targetIndex, onAction)
                     },
@@ -722,6 +727,7 @@ private fun editorTextStyleForHeading(level: Int?): TextStyle = when (level) {
 @Composable
 private fun BlockContextMenu(
     expanded: Boolean,
+    allowInsertInkCanvas: Boolean,
     onDismiss: () -> Unit,
     onInsertBlock: (Block) -> Unit,
     onInsertImage: () -> Unit,
@@ -757,10 +763,12 @@ private fun BlockContextMenu(
             text = { Text("Image Block", color = CatppuccinMocha.Text, fontSize = 13.sp) },
             onClick = onInsertImage,
         )
-        DropdownMenuItem(
-            text = { Text("Ink Canvas", color = CatppuccinMocha.Text, fontSize = 13.sp) },
-            onClick = { onInsertBlock(InkCanvasBlock(BlockId.new(), 0L, CanvasId.new())) },
-        )
+        if (allowInsertInkCanvas) {
+            DropdownMenuItem(
+                text = { Text("Ink Canvas", color = CatppuccinMocha.Text, fontSize = 13.sp) },
+                onClick = { onInsertBlock(InkCanvasBlock(BlockId.new(), 0L, CanvasId.new())) },
+            )
+        }
         DropdownMenuItem(
             text = { Text("Link", color = CatppuccinMocha.Blue, fontSize = 13.sp) },
             onClick = onInsertLink,
@@ -776,9 +784,12 @@ private fun BlockContextMenu(
 @Composable
 private fun SlashMenuPopup(
     popup: EditorPopup.SlashMenu,
+    allowInsertInkCanvas: Boolean,
     onSelectIndex: (Int) -> Unit,
 ) {
-    val commands = remember(popup.query) { BlockEditorReducer.matchingSlashCommands(popup.query) }
+    val commands = remember(popup.query, allowInsertInkCanvas) {
+        BlockEditorReducer.matchingSlashCommands(popup.query, allowInsertInkCanvas = allowInsertInkCanvas)
+    }
     Surface(
         modifier = Modifier
             .widthIn(min = 240.dp, max = 340.dp)
