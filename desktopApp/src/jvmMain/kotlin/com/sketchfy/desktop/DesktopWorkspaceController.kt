@@ -27,8 +27,10 @@ import com.sketchfy.ui.editor.BlockEditorReducer
 import com.sketchfy.ui.editor.BlockEditorState
 import com.sketchfy.ui.editor.EditorAction
 import com.sketchfy.ui.editor.ImageImportService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -128,8 +130,12 @@ class DesktopWorkspaceController(
     private val syncJobLock = Any()
     private val authLock = Any()
     private val authGeneration = AtomicLong(0L)
+    private val signInGeneration = AtomicLong(0L)
+    private val localEditVersion = AtomicLong(0L)
+    @Volatile
+    private var lastEditedNoteId: NoteId? = null
     private var debounceJob: Job? = null
-    private var activeSyncJob: Job? = null
+    private val activeSyncJobs = mutableSetOf<Job>()
     private var activeSignInJob: Job? = null
 
     init {
@@ -159,6 +165,7 @@ class DesktopWorkspaceController(
             val navigatedNote = nextEditor.note.id != currentEditor.note.id
 
             if (noteChanged) {
+                recordLocalNoteEdit(nextEditor.note.id)
                 noteToPersist = nextEditor.note
                 activeNoteIdForBacklinks = nextEditor.note.id
             } else if (navigatedNote) {
@@ -264,6 +271,7 @@ class DesktopWorkspaceController(
             createdAtEpochMs = now,
             updatedAtEpochMs = now,
         )
+        recordLocalNoteEdit(note.id)
         repository.saveNote(note)
         scheduleDebouncedSync()
 
@@ -300,6 +308,7 @@ class DesktopWorkspaceController(
         val result = repository.reparentNote(noteId, newParentId, nextSortOrder)
         result.fold(
             onSuccess = {
+                recordLocalNoteEdit(noteId)
                 val updatedActive = repository.listActiveNotes()
                 _state.update { current ->
                     val currentEditor = current.editorState
@@ -323,6 +332,7 @@ class DesktopWorkspaceController(
     }
 
     fun trashNote(noteId: NoteId) {
+        recordLocalNoteEdit(noteId)
         repository.softDeleteSubtree(noteId)
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
@@ -358,6 +368,7 @@ class DesktopWorkspaceController(
     }
 
     fun restoreNote(noteId: NoteId) {
+        recordLocalNoteEdit(noteId)
         repository.restoreSubtree(noteId)
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
@@ -388,6 +399,7 @@ class DesktopWorkspaceController(
     }
 
     fun purgeNote(noteId: NoteId) {
+        recordLocalNoteEdit(noteId)
         repository.purgeNote(noteId)
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
@@ -560,7 +572,8 @@ class DesktopWorkspaceController(
             return null
         }
 
-        val signInGen = authGeneration.get()
+        val authGen = authGeneration.get()
+        val currentSignInGen = signInGeneration.get()
         _state.update { current ->
             current.copy(
                 syncState = current.syncState.copy(
@@ -572,54 +585,103 @@ class DesktopWorkspaceController(
         }
 
         val job = syncScope.launch {
-            val result = deps.signInWithBrowser(config)
-            var shouldRunInitialSync = false
-            var syncGenForInitial = signInGen
-            result.fold(
-                onSuccess = { tokens ->
-                    synchronized(authLock) {
-                        if (authGeneration.get() != signInGen) return@synchronized
-                        deps.tokenStore.save(tokens)
-                        syncGenForInitial = authGeneration.get()
-                        shouldRunInitialSync = true
+            try {
+                val result = deps.signInWithBrowser(config)
+                var shouldRunInitialSync = false
+                var syncGenForInitial = authGen
+                result.fold(
+                    onSuccess = { tokens ->
+                        synchronized(authLock) {
+                            if (authGeneration.get() != authGen || signInGeneration.get() != currentSignInGen) {
+                                return@synchronized
+                            }
+                            deps.tokenStore.save(tokens)
+                            syncGenForInitial = authGeneration.get()
+                            shouldRunInitialSync = true
+                            _state.update { current ->
+                                current.copy(
+                                    syncState = current.syncState.copy(
+                                        isSigningIn = false,
+                                        isSignedIn = true,
+                                        isConfigured = true,
+                                        status = SyncStatusKind.IDLE,
+                                        statusMessage = "Signed in. Starting sync…",
+                                    ),
+                                )
+                            }
+                        }
+                        if (shouldRunInitialSync) {
+                            syncMutex.withLock {
+                                runSyncLocked(isBackground = false, expectedAuthGeneration = syncGenForInitial)
+                            }
+                        }
+                    },
+                    onFailure = { error ->
+                        synchronized(authLock) {
+                            if (authGeneration.get() != authGen || signInGeneration.get() != currentSignInGen) {
+                                return@synchronized
+                            }
+                            val hasTokens = deps.tokenStore.load() != null
+                            _state.update { current ->
+                                current.copy(
+                                    syncState = current.syncState.copy(
+                                        isSigningIn = false,
+                                        isSignedIn = hasTokens,
+                                        status = SyncStatusKind.ERROR,
+                                        statusMessage = error.message ?: "Google sign-in failed",
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                )
+            } finally {
+                synchronized(authLock) {
+                    if (authGeneration.get() == authGen &&
+                        signInGeneration.get() == currentSignInGen &&
+                        _state.value.syncState.isSigningIn
+                    ) {
+                        val hasTokens = deps.tokenStore.load() != null
                         _state.update { current ->
                             current.copy(
                                 syncState = current.syncState.copy(
                                     isSigningIn = false,
-                                    isSignedIn = true,
-                                    isConfigured = true,
-                                    status = SyncStatusKind.IDLE,
-                                    statusMessage = "Signed in. Starting sync…",
+                                    isSignedIn = hasTokens,
+                                    status = if (hasTokens) SyncStatusKind.IDLE else SyncStatusKind.SIGNED_OUT,
+                                    statusMessage = "Google sign-in cancelled.",
                                 ),
                             )
                         }
                     }
-                    if (shouldRunInitialSync) {
-                        syncMutex.withLock {
-                            runSyncLocked(isBackground = false, expectedAuthGeneration = syncGenForInitial)
-                        }
-                    }
-                },
-                onFailure = { error ->
-                    synchronized(authLock) {
-                        if (authGeneration.get() != signInGen) return@synchronized
-                        _state.update { current ->
-                            current.copy(
-                                syncState = current.syncState.copy(
-                                    isSigningIn = false,
-                                    status = SyncStatusKind.ERROR,
-                                    statusMessage = error.message ?: "Google sign-in failed",
-                                ),
-                            )
-                        }
-                    }
-                },
-            )
+                }
+            }
         }
         synchronized(syncJobLock) {
             activeSignInJob = job
         }
         return job
+    }
+
+    fun cancelSignIn(reason: String = "Google sign-in cancelled.") {
+        synchronized(authLock) {
+            signInGeneration.incrementAndGet()
+            val hasTokens = syncDependencies?.tokenStore?.load() != null
+            _state.update { current ->
+                if (!current.syncState.isSigningIn) return@update current
+                current.copy(
+                    syncState = current.syncState.copy(
+                        isSigningIn = false,
+                        isSignedIn = hasTokens,
+                        status = if (hasTokens) SyncStatusKind.IDLE else SyncStatusKind.SIGNED_OUT,
+                        statusMessage = reason,
+                    ),
+                )
+            }
+        }
+        synchronized(syncJobLock) {
+            activeSignInJob?.cancel()
+            activeSignInJob = null
+        }
     }
 
     fun signOut() {
@@ -628,6 +690,7 @@ class DesktopWorkspaceController(
         val config = deps.loadOAuthConfig()
         synchronized(authLock) {
             authGeneration.incrementAndGet()
+            signInGeneration.incrementAndGet()
             deps.tokenStore.clear()
             _state.update { current ->
                 current.copy(
@@ -650,12 +713,19 @@ class DesktopWorkspaceController(
             cancelPendingDebouncedSync()
         }
         val expectedGen = authGeneration.get()
-        val job = syncScope.launch {
-            syncNowAndAwait(isBackground = isBackground, expectedAuthGeneration = expectedGen)
+        val job = synchronized(syncJobLock) {
+            val launched = syncScope.launch(start = CoroutineStart.LAZY) {
+                syncNowAndAwait(isBackground = isBackground, expectedAuthGeneration = expectedGen)
+            }
+            activeSyncJobs.add(launched)
+            launched.invokeOnCompletion {
+                synchronized(syncJobLock) {
+                    activeSyncJobs.remove(launched)
+                }
+            }
+            launched
         }
-        synchronized(syncJobLock) {
-            activeSyncJob = job
-        }
+        job.start()
         return job
     }
 
@@ -690,40 +760,38 @@ class DesktopWorkspaceController(
         }
 
         return syncScope.launch {
-            runCatching {
-                VaultExporter(
+            try {
+                val summary = VaultExporter(
                     repo = repository,
                     inkStore = store,
                     imageStore = imageAssetStore,
                 ).exportToDirectory(outputDir)
-            }.fold(
-                onSuccess = { summary ->
-                    val message = formatExportSummary(summary, outputDir)
-                    _state.update {
-                        it.copy(
-                            exportState = DesktopExportState(
-                                isExporting = false,
-                                statusMessage = message,
-                                isError = false,
-                            ),
-                        )
-                    }
-                    showToast(message)
-                },
-                onFailure = { error ->
-                    val message = "Export failed: ${error.message ?: error::class.simpleName}"
-                    _state.update {
-                        it.copy(
-                            exportState = DesktopExportState(
-                                isExporting = false,
-                                statusMessage = message,
-                                isError = true,
-                            ),
-                        )
-                    }
-                    showToast(message)
-                },
-            )
+                val message = formatExportSummary(summary, outputDir)
+                _state.update {
+                    it.copy(
+                        exportState = DesktopExportState(
+                            isExporting = false,
+                            statusMessage = message,
+                            isError = false,
+                        ),
+                    )
+                }
+                showToast(message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val message = "Export failed: ${e.message ?: e::class.simpleName}"
+                _state.update {
+                    it.copy(
+                        exportState = DesktopExportState(
+                            isExporting = false,
+                            statusMessage = message,
+                            isError = true,
+                        ),
+                    )
+                }
+                showToast(message)
+            }
         }
     }
 
@@ -817,8 +885,8 @@ class DesktopWorkspaceController(
         synchronized(syncJobLock) {
             debounceJob?.cancel()
             debounceJob = null
-            activeSyncJob?.cancel()
-            activeSyncJob = null
+            activeSyncJobs.toList().forEach { it.cancel() }
+            activeSyncJobs.clear()
             activeSignInJob?.cancel()
             activeSignInJob = null
         }
@@ -987,7 +1055,13 @@ class DesktopWorkspaceController(
         }
     }
 
+    private fun recordLocalNoteEdit(noteId: NoteId) {
+        lastEditedNoteId = noteId
+        localEditVersion.incrementAndGet()
+    }
+
     private fun reloadWorkspaceFromRepository() {
+        val editVersionBeforeRead = localEditVersion.get()
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
@@ -999,7 +1073,27 @@ class DesktopWorkspaceController(
             val refreshedActive = currentEditor?.let { editor ->
                 activeNotes.firstOrNull { it.id == editor.note.id }
             }
+            val preservedEditor = if (
+                currentEditor != null &&
+                refreshedActive != null &&
+                (
+                    currentEditor.note.updatedAtEpochMs > refreshedActive.updatedAtEpochMs ||
+                        (localEditVersion.get() != editVersionBeforeRead && lastEditedNoteId == currentEditor.note.id)
+                    )
+            ) {
+                currentEditor
+            } else {
+                null
+            }
+            val effectiveActiveNotes = if (preservedEditor != null) {
+                activeNotes.map { existing ->
+                    if (existing.id == preservedEditor.note.id) preservedEditor.note else existing
+                }
+            } else {
+                activeNotes
+            }
             val nextEditor = when {
+                preservedEditor != null -> preservedEditor
                 currentEditor != null && refreshedActive != null -> {
                     if (refreshedActive == currentEditor.note) {
                         currentEditor
@@ -1013,7 +1107,7 @@ class DesktopWorkspaceController(
                         )
                     }
                 }
-                else -> activeNotes.firstOrNull()?.let { fallback ->
+                else -> effectiveActiveNotes.firstOrNull()?.let { fallback ->
                     BlockEditorState(
                         note = fallback,
                         focusedBlockId = null,
@@ -1022,7 +1116,7 @@ class DesktopWorkspaceController(
             }
             activeNoteId = nextEditor?.note?.id
             current.copy(
-                activeNotes = activeNotes,
+                activeNotes = effectiveActiveNotes,
                 trashedNotes = trashedNotes,
                 activeLinkEdges = activeLinkEdges,
                 editorState = nextEditor,

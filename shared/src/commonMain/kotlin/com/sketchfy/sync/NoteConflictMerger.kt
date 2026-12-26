@@ -32,6 +32,7 @@ object NoteConflictMerger {
 
         val mergedBlocks = mutableListOf<Block>()
         var hadConflictCopy = false
+        val conflictTimestamp = maxOf(local.updatedAtEpochMs, remote.updatedAtEpochMs) + 1L
 
         for (localBlock in local.blocks) {
             val remoteBlock = remoteById[localBlock.id]
@@ -40,7 +41,7 @@ object NoteConflictMerger {
                     mergedBlocks.add(localBlock)
                 }
             } else {
-                val pairOutcome = mergeBlockPair(localBlock, remoteBlock, lastSyncedAtMs, usedIds)
+                val pairOutcome = mergeBlockPair(localBlock, remoteBlock, lastSyncedAtMs, usedIds, conflictTimestamp)
                 mergedBlocks.addAll(pairOutcome.blocks)
                 if (pairOutcome.hadConflictCopy) {
                     hadConflictCopy = true
@@ -57,6 +58,11 @@ object NoteConflictMerger {
         }
 
         val metadataSource = if (remote.updatedAtEpochMs > local.updatedAtEpochMs) remote else local
+        val mergedUpdatedAtMs = if (hadConflictCopy) {
+            maxOf(local.updatedAtEpochMs, remote.updatedAtEpochMs, conflictTimestamp)
+        } else {
+            maxOf(local.updatedAtEpochMs, remote.updatedAtEpochMs)
+        }
         val mergedNote = Note(
             id = local.id,
             parentNoteId = metadataSource.parentNoteId,
@@ -64,7 +70,7 @@ object NoteConflictMerger {
             sortOrder = metadataSource.sortOrder,
             blocks = mergedBlocks,
             createdAtEpochMs = minOf(local.createdAtEpochMs, remote.createdAtEpochMs),
-            updatedAtEpochMs = maxOf(local.updatedAtEpochMs, remote.updatedAtEpochMs),
+            updatedAtEpochMs = mergedUpdatedAtMs,
             deletedAtEpochMs = metadataSource.deletedAtEpochMs,
         )
 
@@ -90,6 +96,7 @@ object NoteConflictMerger {
         remoteBlock: Block,
         lastSyncedAtMs: Long,
         usedIds: MutableSet<BlockId>,
+        conflictTimestamp: Long,
     ): BlockPairMerge {
         val localChanged = localBlock.updatedAtEpochMs > lastSyncedAtMs
         val remoteChanged = remoteBlock.updatedAtEpochMs > lastSyncedAtMs
@@ -113,7 +120,7 @@ object NoteConflictMerger {
 
         val copyId = allocateConflictId(winner.id, usedIds)
         return BlockPairMerge(
-            blocks = listOf(winner, toConflictCopy(loser, copyId)),
+            blocks = listOf(winner, toConflictCopy(loser, copyId, conflictTimestamp)),
             hadConflictCopy = true,
         )
     }
@@ -129,19 +136,22 @@ object NoteConflictMerger {
         is InkCanvasBlock -> copy(updatedAtEpochMs = 0L)
     }
 
-    private fun toConflictCopy(block: Block, copyId: BlockId): Block = when (block) {
+    private fun toConflictCopy(block: Block, copyId: BlockId, conflictTimestamp: Long): Block = when (block) {
         is HeadingBlock -> block.copy(
             id = copyId,
+            updatedAtEpochMs = conflictTimestamp,
             text = "$CONFLICT_COPY_LABEL ${block.text}",
         )
         is TextBlock -> block.copy(
             id = copyId,
+            updatedAtEpochMs = conflictTimestamp,
             text = "$CONFLICT_COPY_LABEL ${block.text}",
         )
         is CodeBlock -> {
             val banner = "${codeCommentPrefix(block.language)} $CONFLICT_COPY_LABEL"
             block.copy(
                 id = copyId,
+                updatedAtEpochMs = conflictTimestamp,
                 code = "$banner\n${block.code}",
             )
         }
@@ -151,10 +161,14 @@ object NoteConflictMerger {
                 ?: CONFLICT_COPY_LABEL
             block.copy(
                 id = copyId,
+                updatedAtEpochMs = conflictTimestamp,
                 caption = caption,
             )
         }
-        is InkCanvasBlock -> block.copy(id = copyId)
+        is InkCanvasBlock -> block.copy(
+            id = copyId,
+            updatedAtEpochMs = conflictTimestamp,
+        )
     }
 
     private fun codeCommentPrefix(language: String): String =

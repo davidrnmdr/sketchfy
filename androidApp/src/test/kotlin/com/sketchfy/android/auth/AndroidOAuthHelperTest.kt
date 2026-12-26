@@ -23,15 +23,24 @@ import org.junit.Test
 class AndroidOAuthHelperTest {
 
     @Test
-    fun `reverseClientIdSchemeOrNull builds Google reversed client ID scheme`() {
+    fun `resolveRedirectScheme uses package scheme by default and reversed client ID when configured`() {
         val clientId = "1234567890-abc123def.apps.googleusercontent.com"
+        val reversed = "com.googleusercontent.apps.1234567890-abc123def"
+        assertEquals(reversed, AndroidOAuthRedirect.reverseClientIdSchemeOrNull(clientId))
+
         assertEquals(
-            "com.googleusercontent.apps.1234567890-abc123def",
-            AndroidOAuthRedirect.reverseClientIdSchemeOrNull(clientId),
+            "com.sketchfy.android:/oauth2redirect",
+            AndroidOAuthRedirect.buildRedirectUri(
+                clientId = clientId,
+                configuredOAuthScheme = AndroidOAuthRedirect.DEFAULT_APP_SCHEME,
+            ),
         )
         assertEquals(
-            "com.googleusercontent.apps.1234567890-abc123def:/oauth2redirect",
-            AndroidOAuthRedirect.buildRedirectUri(clientId),
+            "$reversed:/oauth2redirect",
+            AndroidOAuthRedirect.buildRedirectUri(
+                clientId = clientId,
+                configuredOAuthScheme = reversed,
+            ),
         )
     }
 
@@ -100,9 +109,9 @@ class AndroidOAuthHelperTest {
     }
 
     @Test
-    fun `signIn exchanges PKCE code without client_secret and clears pending session`() = runBlocking {
+    fun `signIn uses com_sketchfy_android scheme by default and exchanges PKCE code without client_secret`() = runBlocking {
         val clientId = "987654321-mobile.apps.googleusercontent.com"
-        val expectedScheme = "com.googleusercontent.apps.987654321-mobile"
+        val expectedScheme = AndroidOAuthRedirect.DEFAULT_APP_SCHEME
         var capturedFormParams: Map<String, String> = emptyMap()
 
         val mockEngine = MockEngine { request ->
@@ -120,6 +129,7 @@ class AndroidOAuthHelperTest {
             http = http,
             timeoutMs = 5_000L,
             mainDispatcher = Dispatchers.Unconfined,
+            configuredOAuthScheme = AndroidOAuthRedirect.DEFAULT_APP_SCHEME,
         )
 
         var launchedUrl: String? = null
@@ -157,6 +167,50 @@ class AndroidOAuthHelperTest {
         assertEquals("authorization_code", capturedFormParams["grant_type"])
         assertTrue(!capturedFormParams["code_verifier"].isNullOrBlank())
         assertFalse("Android PKCE flow must never send client_secret", "client_secret" in capturedFormParams)
+        http.close()
+    }
+
+    @Test
+    fun `signIn uses reversed client ID scheme when APK was built with matching configuredOAuthScheme`() = runBlocking {
+        val clientId = "987654321-mobile.apps.googleusercontent.com"
+        val reversedScheme = "com.googleusercontent.apps.987654321-mobile"
+        var capturedRedirectUri: String? = null
+
+        val mockEngine = MockEngine { request ->
+            val form = request.body as FormDataContent
+            capturedRedirectUri = form.formData["redirect_uri"]
+            respond(
+                content = """{"access_token":"at-rev","refresh_token":"rt-rev","expires_in":3600}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        }
+        val http = HttpClient(mockEngine)
+        val helper = AndroidOAuthHelper(
+            http = http,
+            timeoutMs = 5_000L,
+            mainDispatcher = Dispatchers.Unconfined,
+            configuredOAuthScheme = reversedScheme,
+        )
+
+        val result = helper.signIn(clientId = clientId) { url ->
+            val parsed = Url(url)
+            val state = parsed.parameters["state"]!!
+            assertEquals("$reversedScheme:/oauth2redirect", parsed.parameters["redirect_uri"])
+            assertTrue(
+                helper.handleCallback(
+                    scheme = reversedScheme,
+                    path = "/oauth2redirect",
+                    code = "code-rev",
+                    state = state,
+                    error = null,
+                    errorDescription = null,
+                ),
+            )
+        }
+
+        assertTrue(result.isSuccess)
+        assertEquals("$reversedScheme:/oauth2redirect", capturedRedirectUri)
         http.close()
     }
 

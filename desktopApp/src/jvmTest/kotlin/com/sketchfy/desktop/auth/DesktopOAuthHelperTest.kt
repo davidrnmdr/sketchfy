@@ -288,4 +288,23 @@ class DesktopOAuthHelperTest {
             assertFalse(httpForBlankClient.isActive, "Owned HttpClient must be closed on blank clientId early return")
         }
     }
+
+    @Test
+    fun `signInWithBrowser timeout returns Result failure instead of throwing CancellationException`() {
+        runBlocking {
+            val http = HttpClient(MockEngine { _ -> error("Token endpoint must not be called on timeout") })
+            val helper = DesktopOAuthHelper(
+                clientConfig = GoogleOAuthConfig(clientId = "desktop-cid"),
+                http = http,
+                closeHttpOnComplete = true,
+                openBrowser = { _ -> /* Simulate abandoned browser tab */ },
+                timeoutMs = 50L,
+            )
+
+            val result = helper.signInWithBrowser()
+            assertTrue(result.isFailure)
+            assertTrue(result.exceptionOrNull()?.message?.contains("timed out", ignoreCase = true) == true)
+            assertFalse(http.isActive, "Owned HttpClient must be closed on timeout")
+        }
+    }
 }

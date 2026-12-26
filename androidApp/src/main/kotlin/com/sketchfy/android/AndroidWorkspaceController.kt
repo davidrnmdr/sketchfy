@@ -30,6 +30,7 @@ import com.sketchfy.ui.editor.ImageImportService
 import com.sketchfy.ui.editor.ImportedImagePayload
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -119,8 +120,11 @@ class AndroidWorkspaceController(
     private val authLock = Any()
     private val authGeneration = AtomicLong(0L)
     private val signInGeneration = AtomicLong(0L)
+    private val localEditVersion = AtomicLong(0L)
+    @Volatile
+    private var lastEditedNoteId: NoteId? = null
     private var debounceJob: Job? = null
-    private var activeSyncJob: Job? = null
+    private val activeSyncJobs = mutableSetOf<Job>()
     private var activeSignInJob: Job? = null
 
     init {
@@ -150,6 +154,7 @@ class AndroidWorkspaceController(
             val navigatedNote = nextEditor.note.id != currentEditor.note.id
 
             if (noteChanged) {
+                recordLocalNoteEdit(nextEditor.note.id)
                 noteToPersist = nextEditor.note
                 activeNoteIdForBacklinks = nextEditor.note.id
             } else if (navigatedNote) {
@@ -262,6 +267,7 @@ class AndroidWorkspaceController(
             createdAtEpochMs = now,
             updatedAtEpochMs = now,
         )
+        recordLocalNoteEdit(note.id)
         repository.saveNote(note)
         scheduleDebouncedSync()
 
@@ -294,6 +300,7 @@ class AndroidWorkspaceController(
         val nextSortOrder = nextSortOrderForParent(currentActive, newParentId)
         repository.reparentNote(noteId, newParentId, nextSortOrder).fold(
             onSuccess = {
+                recordLocalNoteEdit(noteId)
                 val updatedActive = repository.listActiveNotes()
                 _state.update { current ->
                     val refreshedEditor = current.editorState?.let { editor ->
@@ -313,6 +320,7 @@ class AndroidWorkspaceController(
     }
 
     fun trashNote(noteId: NoteId) {
+        recordLocalNoteEdit(noteId)
         repository.softDeleteSubtree(noteId)
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
@@ -345,6 +353,7 @@ class AndroidWorkspaceController(
     }
 
     fun restoreNote(noteId: NoteId) {
+        recordLocalNoteEdit(noteId)
         repository.restoreSubtree(noteId)
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
@@ -370,6 +379,7 @@ class AndroidWorkspaceController(
     }
 
     fun purgeNote(noteId: NoteId) {
+        recordLocalNoteEdit(noteId)
         repository.purgeNote(noteId)
         _state.update { current ->
             current.copy(
@@ -503,8 +513,8 @@ class AndroidWorkspaceController(
         launchBrowser: (String) -> Unit,
     ): Job? {
         if (_state.value.syncState.isSigningIn) return null
-        val effectiveId = clientIdInput.trim().ifEmpty { syncDependencies.loadOAuthConfig()?.clientId.orEmpty() }
-        if (!saveClientId(effectiveId)) return null
+        val trimmedId = clientIdInput.trim()
+        if (!saveClientId(trimmedId)) return null
 
         val authGen = authGeneration.get()
         val currentSignInGen = signInGeneration.get()
@@ -520,7 +530,7 @@ class AndroidWorkspaceController(
 
         val job = syncScope.launch {
             try {
-                val result = syncDependencies.signInWithBrowser(effectiveId, launchBrowser)
+                val result = syncDependencies.signInWithBrowser(trimmedId, launchBrowser)
                 var shouldRunInitialSync = false
                 var syncGenForInitial = authGen
                 result.fold(
@@ -648,12 +658,19 @@ class AndroidWorkspaceController(
             cancelPendingDebouncedSync()
         }
         val expectedGen = authGeneration.get()
-        val job = syncScope.launch {
-            syncNowAndAwait(isBackground = isBackground, expectedAuthGeneration = expectedGen)
+        val job = synchronized(syncJobLock) {
+            val launched = syncScope.launch(start = CoroutineStart.LAZY) {
+                syncNowAndAwait(isBackground = isBackground, expectedAuthGeneration = expectedGen)
+            }
+            activeSyncJobs.add(launched)
+            launched.invokeOnCompletion {
+                synchronized(syncJobLock) {
+                    activeSyncJobs.remove(launched)
+                }
+            }
+            launched
         }
-        synchronized(syncJobLock) {
-            activeSyncJob = job
-        }
+        job.start()
         return job
     }
 
@@ -918,8 +935,8 @@ class AndroidWorkspaceController(
         synchronized(syncJobLock) {
             debounceJob?.cancel()
             debounceJob = null
-            activeSyncJob?.cancel()
-            activeSyncJob = null
+            activeSyncJobs.toList().forEach { it.cancel() }
+            activeSyncJobs.clear()
             activeSignInJob?.cancel()
             activeSignInJob = null
         }
@@ -1059,7 +1076,13 @@ class AndroidWorkspaceController(
         return result
     }
 
+    private fun recordLocalNoteEdit(noteId: NoteId) {
+        lastEditedNoteId = noteId
+        localEditVersion.incrementAndGet()
+    }
+
     private fun reloadWorkspaceFromRepository() {
+        val editVersionBeforeRead = localEditVersion.get()
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
@@ -1071,7 +1094,27 @@ class AndroidWorkspaceController(
             val refreshedActive = currentEditor?.let { editor ->
                 activeNotes.firstOrNull { it.id == editor.note.id }
             }
+            val preservedEditor = if (
+                currentEditor != null &&
+                refreshedActive != null &&
+                (
+                    currentEditor.note.updatedAtEpochMs > refreshedActive.updatedAtEpochMs ||
+                        (localEditVersion.get() != editVersionBeforeRead && lastEditedNoteId == currentEditor.note.id)
+                    )
+            ) {
+                currentEditor
+            } else {
+                null
+            }
+            val effectiveActiveNotes = if (preservedEditor != null) {
+                activeNotes.map { existing ->
+                    if (existing.id == preservedEditor.note.id) preservedEditor.note else existing
+                }
+            } else {
+                activeNotes
+            }
             val nextEditor = when {
+                preservedEditor != null -> preservedEditor
                 currentEditor != null && refreshedActive != null -> {
                     if (refreshedActive == currentEditor.note) {
                         currentEditor
@@ -1082,13 +1125,13 @@ class AndroidWorkspaceController(
                         currentEditor.copy(note = refreshedActive, focusedBlockId = validFocus)
                     }
                 }
-                else -> activeNotes.firstOrNull()?.let { fallback ->
+                else -> effectiveActiveNotes.firstOrNull()?.let { fallback ->
                     BlockEditorState(note = fallback, focusedBlockId = null)
                 }
             }
             activeNoteId = nextEditor?.note?.id
             current.copy(
-                activeNotes = activeNotes,
+                activeNotes = effectiveActiveNotes,
                 trashedNotes = trashedNotes,
                 activeLinkEdges = activeLinkEdges,
                 editorState = nextEditor,

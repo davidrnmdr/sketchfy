@@ -10,8 +10,10 @@ import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.HeadingBlock
 import com.sketchfy.domain.model.ImageBlock
 import com.sketchfy.domain.model.InkCanvasBlock
+import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.PaperBackground
+import com.sketchfy.domain.model.SketchfyJson
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
 import com.sketchfy.graph.RawNoteEdge
@@ -28,6 +30,7 @@ import com.sketchfy.ui.editor.ImageImportService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import java.awt.Color
 import java.awt.image.BufferedImage
 import java.nio.file.Files
@@ -784,6 +787,273 @@ class DesktopWorkspaceControllerTest {
                 driver.close()
                 exportDir.toFile().deleteRecursively()
             }
+        }
+    }
+
+    @Test
+    fun `signInWithGoogle timeout resets isSigningIn and cancelSignIn unwedges pending browser sign-in`() = withTempVault { vaultDir ->
+        runBlocking {
+            val driver = DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db"))
+            val repo = NoteRepository(db = SketchfyDatabase(driver), clock = { 1_000L })
+            val imageStore = JvmImageAssetStore(vaultDir)
+            val inkStore = JvmInkCanvasStore(vaultDir)
+            val storedTokens = AtomicReference<OAuthTokens?>(null)
+            val tokenStore = object : TokenStore {
+                override fun load(): OAuthTokens? = storedTokens.get()
+                override fun save(tokens: OAuthTokens) = storedTokens.set(tokens)
+                override fun clear() = storedTokens.set(null)
+            }
+
+            // Part 1: Timeout returns Result.failure and resets isSigningIn = false
+            val timeoutController = DesktopWorkspaceController(
+                repository = repo,
+                imageAssetStore = imageStore,
+                syncDependencies = DesktopSyncDependencies(
+                    inkCanvasStore = inkStore,
+                    tokenStore = tokenStore,
+                    loadOAuthConfig = { GoogleOAuthConfig("desktop-cid", "desktop-sec") },
+                    saveOAuthConfig = {},
+                    transportFactory = { error("unused") },
+                    signInWithBrowser = { Result.failure(IllegalStateException("Google sign-in timed out")) },
+                ),
+            )
+            try {
+                val job = assertNotNull(timeoutController.signInWithGoogle())
+                job.join()
+                val sync = timeoutController.state.value.syncState
+                assertFalse(sync.isSigningIn)
+                assertFalse(sync.isSignedIn)
+                assertEquals(SyncStatusKind.ERROR, sync.status)
+                assertEquals("Google sign-in timed out", sync.statusMessage)
+            } finally {
+                timeoutController.close()
+            }
+
+            // Part 2: cancelSignIn cancels an in-flight browser wait and resets isSigningIn = false
+            val gate = CompletableDeferred<Result<OAuthTokens>>()
+            val cancelController = DesktopWorkspaceController(
+                repository = repo,
+                imageAssetStore = imageStore,
+                syncDependencies = DesktopSyncDependencies(
+                    inkCanvasStore = inkStore,
+                    tokenStore = tokenStore,
+                    loadOAuthConfig = { GoogleOAuthConfig("desktop-cid", "desktop-sec") },
+                    saveOAuthConfig = {},
+                    transportFactory = { error("unused") },
+                    signInWithBrowser = { gate.await() },
+                ),
+            )
+            try {
+                val job = assertNotNull(cancelController.signInWithGoogle())
+                assertTrue(cancelController.state.value.syncState.isSigningIn)
+
+                cancelController.cancelSignIn()
+                job.join()
+
+                val sync = cancelController.state.value.syncState
+                assertFalse(sync.isSigningIn)
+                assertEquals(SyncStatusKind.SIGNED_OUT, sync.status)
+                assertEquals("Google sign-in cancelled.", sync.statusMessage)
+            } finally {
+                cancelController.close()
+                driver.close()
+            }
+        }
+    }
+
+    @Test
+    fun `background sync reload preserves newer active editor snapshot without clobbering live edits`() = withTempVault { vaultDir ->
+        runBlocking {
+            var now = 1_000L
+            val clock = { now }
+            val driver = DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db"))
+            val repo = NoteRepository(db = SketchfyDatabase(driver), clock = clock)
+            val imageStore = JvmImageAssetStore(vaultDir)
+            val inkStore = JvmInkCanvasStore(vaultDir)
+            val remoteNote = Note(
+                id = NoteId("n-remote"),
+                parentNoteId = null,
+                title = "Pulled Remote Note",
+                sortOrder = 1.0,
+                blocks = listOf(TextBlock(BlockId("b-remote"), TextStyle.PARAGRAPH, 1_500L, "Remote body")),
+                createdAtEpochMs = 1_500L,
+                updatedAtEpochMs = 1_500L,
+            )
+            val remoteJson = SketchfyJson.encodeToString(remoteNote).encodeToByteArray()
+
+            val pullTransport = object : DriveTransport {
+                override suspend fun ensureFolder(accessToken: String, name: String, parentId: String?): String = "folder-$name"
+                override suspend fun listFiles(accessToken: String, parentId: String): List<DriveFileMetadata> =
+                    if (parentId == "folder-notes") {
+                        listOf(DriveFileMetadata("f-remote", "n-remote.json", "folder-notes", "application/json"))
+                    } else {
+                        emptyList()
+                    }
+                override suspend fun uploadFile(
+                    accessToken: String,
+                    parentId: String,
+                    name: String,
+                    mimeType: String,
+                    bytes: ByteArray,
+                    existingFileId: String?,
+                ): DriveFileMetadata = DriveFileMetadata("f-$name", name, parentId, mimeType)
+                override suspend fun downloadFile(accessToken: String, fileId: String): ByteArray? =
+                    if (fileId == "f-remote") remoteJson else null
+                override suspend fun deleteFile(accessToken: String, fileId: String) = Unit
+                override suspend fun getStartPageToken(accessToken: String): String = "1"
+                override suspend fun listChanges(accessToken: String, pageToken: String): DriveChangesPage =
+                    DriveChangesPage(emptyList(), newStartPageToken = pageToken)
+                override suspend fun refreshAccessToken(refreshToken: String): OAuthTokens = error("unused")
+            }
+
+            val tokenStore = object : TokenStore {
+                override fun load(): OAuthTokens = OAuthTokens("acc", "ref", 999_999L)
+                override fun save(tokens: OAuthTokens) = Unit
+                override fun clear() = Unit
+            }
+
+            val controller = DesktopWorkspaceController(
+                repository = repo,
+                imageAssetStore = imageStore,
+                clock = clock,
+                syncDependencies = DesktopSyncDependencies(
+                    inkCanvasStore = inkStore,
+                    tokenStore = tokenStore,
+                    loadOAuthConfig = { GoogleOAuthConfig("desktop-cid", "desktop-sec") },
+                    saveOAuthConfig = {},
+                    transportFactory = { pullTransport },
+                    signInWithBrowser = { error("unused") },
+                    debounceMs = 60_000L,
+                ),
+            )
+            try {
+                val initialNote = controller.state.value.editorState!!.note
+                now = 2_000L
+                controller.dispatchEditorAction(EditorAction.UpdateTitle("Live Typing Title"))
+                assertEquals("Live Typing Title", controller.state.value.editorState!!.note.title)
+
+                // Simulate a stale SQLite snapshot being read during background reload before live edits flush
+                repo.saveNote(initialNote, markDirty = false)
+
+                val syncResult = assertIs<SyncResult.Success>(controller.syncNowAndAwait(isBackground = true))
+                assertEquals(1, syncResult.pulled)
+
+                assertEquals("Live Typing Title", controller.state.value.editorState!!.note.title)
+                assertEquals(
+                    "Live Typing Title",
+                    controller.state.value.activeNotes.first { it.id == initialNote.id }.title,
+                )
+                assertTrue(controller.state.value.activeNotes.any { it.id == remoteNote.id })
+            } finally {
+                controller.close()
+                driver.close()
+            }
+        }
+    }
+
+    @Test
+    fun `signOut cancels all concurrent queued syncNow jobs`() = withTempVault { vaultDir ->
+        runBlocking {
+            val driver = DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db"))
+            val repo = NoteRepository(db = SketchfyDatabase(driver), clock = { 1_000L })
+            val imageStore = JvmImageAssetStore(vaultDir)
+            val inkStore = JvmInkCanvasStore(vaultDir)
+            val storedTokens = AtomicReference<OAuthTokens?>(OAuthTokens("acc", "ref", 999_999L))
+            val tokenStore = object : TokenStore {
+                override fun load(): OAuthTokens? = storedTokens.get()
+                override fun save(tokens: OAuthTokens) = storedTokens.set(tokens)
+                override fun clear() = storedTokens.set(null)
+            }
+
+            val enteredFirst = CompletableDeferred<Unit>()
+            val neverFinish = CompletableDeferred<Unit>()
+            val blockingTransport = object : DriveTransport {
+                override suspend fun ensureFolder(accessToken: String, name: String, parentId: String?): String {
+                    enteredFirst.complete(Unit)
+                    neverFinish.await()
+                    return "folder-$name"
+                }
+                override suspend fun listFiles(accessToken: String, parentId: String): List<DriveFileMetadata> = emptyList()
+                override suspend fun uploadFile(
+                    accessToken: String,
+                    parentId: String,
+                    name: String,
+                    mimeType: String,
+                    bytes: ByteArray,
+                    existingFileId: String?,
+                ): DriveFileMetadata = error("unused")
+                override suspend fun downloadFile(accessToken: String, fileId: String): ByteArray? = null
+                override suspend fun deleteFile(accessToken: String, fileId: String) = Unit
+                override suspend fun getStartPageToken(accessToken: String): String = "1"
+                override suspend fun listChanges(accessToken: String, pageToken: String): DriveChangesPage =
+                    DriveChangesPage(emptyList(), newStartPageToken = pageToken)
+                override suspend fun refreshAccessToken(refreshToken: String): OAuthTokens = error("unused")
+            }
+
+            val controller = DesktopWorkspaceController(
+                repository = repo,
+                imageAssetStore = imageStore,
+                syncDependencies = DesktopSyncDependencies(
+                    inkCanvasStore = inkStore,
+                    tokenStore = tokenStore,
+                    loadOAuthConfig = { GoogleOAuthConfig("desktop-cid", "desktop-sec") },
+                    saveOAuthConfig = {},
+                    transportFactory = { blockingTransport },
+                    signInWithBrowser = { error("unused") },
+                    debounceMs = 60_000L,
+                ),
+            )
+            try {
+                val job1 = controller.syncNow(isBackground = true)
+                enteredFirst.await()
+                val job2 = controller.syncNow(isBackground = true)
+
+                controller.signOut()
+                job1.join()
+                job2.join()
+
+                assertTrue(job1.isCancelled, "First in-flight syncNow job must be cancelled on signOut")
+                assertTrue(job2.isCancelled, "Second queued syncNow job must be cancelled on signOut")
+                assertNull(tokenStore.load())
+                assertEquals(SyncStatusKind.SIGNED_OUT, controller.state.value.syncState.status)
+            } finally {
+                controller.close()
+                driver.close()
+            }
+        }
+    }
+
+    @Test
+    fun `saveOAuthConfig rejects blank clientId even when prior config was saved`() = withTempVault { vaultDir ->
+        val driver = DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db"))
+        val repo = NoteRepository(db = SketchfyDatabase(driver), clock = { 1_000L })
+        val imageStore = JvmImageAssetStore(vaultDir)
+        val inkStore = JvmInkCanvasStore(vaultDir)
+        var savedConfig: GoogleOAuthConfig? = GoogleOAuthConfig("existing-cid", "existing-sec")
+        val tokenStore = object : TokenStore {
+            override fun load(): OAuthTokens? = null
+            override fun save(tokens: OAuthTokens) = Unit
+            override fun clear() = Unit
+        }
+        val controller = DesktopWorkspaceController(
+            repository = repo,
+            imageAssetStore = imageStore,
+            syncDependencies = DesktopSyncDependencies(
+                inkCanvasStore = inkStore,
+                tokenStore = tokenStore,
+                loadOAuthConfig = { savedConfig },
+                saveOAuthConfig = { savedConfig = it },
+                transportFactory = { error("unused") },
+                signInWithBrowser = { error("unused") },
+            ),
+        )
+        try {
+            assertFalse(controller.saveOAuthConfig("   ", ""))
+            assertEquals(SyncStatusKind.ERROR, controller.state.value.syncState.status)
+            assertEquals("Client ID cannot be empty", controller.state.value.syncState.statusMessage)
+        } finally {
+            controller.close()
+            driver.close()
         }
     }
 }

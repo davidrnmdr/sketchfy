@@ -254,6 +254,97 @@ class DriveSyncEngineTest {
     }
 
     @Test
+    fun conflictCopySurvivesSubsequentMultiDeviceEditsAndRoundTripSync() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        val noteId = NoteId("n-conflict-survive")
+        val baseNote = Note(
+            id = noteId,
+            parentNoteId = null,
+            title = "Round-Trip Note",
+            sortOrder = 0.0,
+            blocks = listOf(
+                TextBlock(BlockId("b-1"), TextStyle.PARAGRAPH, 100L, "Base 1"),
+                TextBlock(BlockId("b-2"), TextStyle.PARAGRAPH, 100L, "Base 2"),
+            ),
+            createdAtEpochMs = 100L,
+            updatedAtEpochMs = 100L,
+        )
+        deviceA.nowMs = 100L
+        deviceB.nowMs = 100L
+        deviceA.repo.saveNote(baseNote)
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+
+        // Device B edits b-1 at t=200 and syncs first (Device B's lastSyncedAtMs becomes 200)
+        deviceB.nowMs = 200L
+        val bAfterWin = baseNote.copy(
+            blocks = listOf(
+                TextBlock(BlockId("b-1"), TextStyle.PARAGRAPH, 200L, "Device B winner"),
+                TextBlock(BlockId("b-2"), TextStyle.PARAGRAPH, 100L, "Base 2"),
+            ),
+            updatedAtEpochMs = 200L,
+        )
+        deviceB.repo.saveNote(bAfterWin)
+        assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+
+        // Device B then edits a different block b-2 locally at t=250 (unsynced)
+        deviceB.nowMs = 250L
+        deviceB.repo.saveNote(
+            bAfterWin.copy(
+                blocks = listOf(
+                    TextBlock(BlockId("b-1"), TextStyle.PARAGRAPH, 200L, "Device B winner"),
+                    TextBlock(BlockId("b-2"), TextStyle.PARAGRAPH, 250L, "Device B b-2 edit"),
+                ),
+                updatedAtEpochMs = 250L,
+            ),
+        )
+
+        // Device A (offline edit to b-1 at t=150) syncs: merges b-1 and creates [Conflict Copy] stamped > 200
+        deviceA.nowMs = 150L
+        deviceA.repo.saveNote(
+            baseNote.copy(
+                blocks = listOf(
+                    TextBlock(BlockId("b-1"), TextStyle.PARAGRAPH, 150L, "Device A loser"),
+                    TextBlock(BlockId("b-2"), TextStyle.PARAGRAPH, 100L, "Base 2"),
+                ),
+                updatedAtEpochMs = 150L,
+            ),
+        )
+        val syncA1 = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(1, syncA1.conflicts)
+        assertEquals(1, syncA1.pushed)
+
+        // Device B syncs (pulling the merged note with [Conflict Copy] and merging with its local b-2 edit)
+        val syncB2 = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(0, syncB2.conflicts)
+        assertEquals(1, syncB2.pushed)
+
+        // Device A syncs again to converge with Device B's b-2 edit
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        val finalA = assertNotNull(deviceA.repo.getNote(noteId))
+        val finalB = assertNotNull(deviceB.repo.getNote(noteId))
+
+        // Verify Drive also holds the [Conflict Copy] block
+        val notesFolderId = drive.ensureFolder("valid-token", "notes", drive.ensureFolder("valid-token", "Sketchfy", null))
+        val remoteMeta = drive.listFiles("valid-token", notesFolderId).single { it.name == "${noteId.value}.json" }
+        val remoteNote = SketchfyJson.decodeFromString<Note>(drive.downloadFile("valid-token", remoteMeta.fileId)!!.decodeToString())
+
+        for ((label, note) in listOf("Device A" to finalA, "Device B" to finalB, "Drive" to remoteNote)) {
+            val texts = note.blocks.filterIsInstance<TextBlock>().map { it.text }
+            assertEquals(3, note.blocks.size, "$label must retain all 3 blocks: $texts")
+            assertTrue(texts.contains("Device B winner"), "$label missing winner block: $texts")
+            assertTrue(texts.contains("[Conflict Copy] Device A loser"), "$label missing conflict copy: $texts")
+            assertTrue(texts.contains("Device B b-2 edit"), "$label missing b-2 edit: $texts")
+        }
+        assertEquals(finalA.blocks.associateBy { it.id }, finalB.blocks.associateBy { it.id })
+        assertEquals(finalA.blocks.associateBy { it.id }, remoteNote.blocks.associateBy { it.id })
+    }
+
+    @Test
     fun unauthorized401RefreshesAccessTokenPersistsUpdatedTokensAndCompletesSync() = runBlocking {
         // Review Focus #3 (401 refresh)
         val drive = FakeDriveTransport()

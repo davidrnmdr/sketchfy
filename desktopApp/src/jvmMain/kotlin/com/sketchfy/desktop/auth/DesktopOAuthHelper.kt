@@ -13,7 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.awt.Desktop
@@ -331,11 +331,12 @@ class DesktopOAuthHelper(
                 openBrowser(URI.create(authUrl))
             }
 
-            val authCode = withTimeout(timeoutMs) {
+            val authCode = (withTimeoutOrNull(timeoutMs) {
                 callbackResult.await()
-            }.getOrElse { error ->
-                return Result.failure(error)
-            }
+            } ?: return Result.failure(IllegalStateException("Google sign-in timed out")))
+                .getOrElse { error ->
+                    return Result.failure(error)
+                }
 
             val transport = KtorDriveTransport(http = http, clientConfig = clientConfig)
             val tokens = transport.exchangeAuthCode(

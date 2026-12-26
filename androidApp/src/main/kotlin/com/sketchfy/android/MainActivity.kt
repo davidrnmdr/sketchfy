@@ -64,7 +64,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sketchfy.android.auth.AndroidOAuthHelper
-import com.sketchfy.android.auth.AndroidOAuthRedirect
 import com.sketchfy.android.ui.MobileFormattingBar
 import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.domain.model.BlockId
@@ -623,10 +622,6 @@ private fun AndroidSyncSettingsModal(
     val clientIdState = remember(syncState.savedClientId) {
         TextFieldState(syncState.savedClientId)
     }
-    val enteredId = clientIdState.text.toString().trim()
-    val expectedScheme = AndroidOAuthRedirect.reverseClientIdSchemeOrNull(enteredId)
-    val schemeMismatch = expectedScheme != null &&
-        !expectedScheme.equals(BuildConfig.CONFIGURED_OAUTH_SCHEME, ignoreCase = true)
 
     Box(
         modifier = Modifier
@@ -737,13 +732,11 @@ private fun AndroidSyncSettingsModal(
                             style = MaterialTheme.typography.bodySmall,
                             color = CatppuccinMocha.Overlay2,
                         )
-                        if (schemeMismatch) {
-                            Text(
-                                text = "Redirect scheme notice: this APK registered ${BuildConfig.CONFIGURED_OAUTH_SCHEME}. Build with sketchfy.androidClientId in local.properties to register $expectedScheme.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = CatppuccinMocha.Yellow,
-                            )
-                        }
+                        Text(
+                            text = "In Google Cloud Console, enable Advanced settings → Custom URI scheme on your Android OAuth client (com.sketchfy.android).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CatppuccinMocha.Subtext0,
+                        )
                     }
 
                     Row(

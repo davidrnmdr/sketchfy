@@ -455,10 +455,11 @@ private fun SketchfyDesktopShell(
                 controller.saveOAuthConfig(clientId, clientSecret)
             },
             onSignIn = { clientId, clientSecret ->
-                if (clientId.isBlank() || controller.saveOAuthConfig(clientId, clientSecret)) {
+                if (controller.saveOAuthConfig(clientId, clientSecret)) {
                     controller.signInWithGoogle()
                 }
             },
+            onCancelSignIn = { controller.cancelSignIn() },
             onSignOut = { controller.signOut() },
             onSyncNow = { controller.syncNow() },
             onExportVault = {

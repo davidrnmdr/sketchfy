@@ -13,6 +13,11 @@ import com.sketchfy.domain.model.HeadingBlock
 import com.sketchfy.domain.model.ImageId
 import com.sketchfy.domain.model.InkCanvasBlock
 import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.Note
+import com.sketchfy.domain.model.NoteId
+import com.sketchfy.domain.model.SketchfyJson
+import com.sketchfy.domain.model.TextBlock
+import com.sketchfy.domain.model.TextStyle
 import com.sketchfy.sync.DriveChangesPage
 import com.sketchfy.sync.DriveFileMetadata
 import com.sketchfy.sync.DriveTransport
@@ -27,6 +32,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -69,6 +75,7 @@ class AndroidWorkspaceControllerTest {
     }
 
     private fun createController(
+        repository: NoteRepository = newRepository(),
         tokenStore: TokenStore = InMemoryTokenStore(),
         initialClientId: String = "123-test.apps.googleusercontent.com",
         transport: DriveTransport = UnauthorizedTransport(),
@@ -76,10 +83,11 @@ class AndroidWorkspaceControllerTest {
             Result.failure(IllegalStateException("Google sign-in timed out"))
         },
         cancelPendingSignIn: (String?) -> Unit = {},
+        clock: () -> Long = { 2_000L },
     ): AndroidWorkspaceController {
         var savedId = initialClientId
         return AndroidWorkspaceController(
-            repository = newRepository(),
+            repository = repository,
             imageAssetStore = InMemoryImageStore(),
             syncDependencies = AndroidSyncDependencies(
                 writableInkStore = NoOpInkStore(),
@@ -94,7 +102,7 @@ class AndroidWorkspaceControllerTest {
                 debounceMs = 60_000L,
                 ioDispatcher = Dispatchers.IO,
             ),
-            clock = { 2_000L },
+            clock = clock,
         )
     }
 
@@ -241,6 +249,124 @@ class AndroidWorkspaceControllerTest {
                 ),
             )
             assertTrue(controller.state.value.editorState!!.note.blocks.none { it is InkCanvasBlock })
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun `signInWithGoogle rejects blank clientId without falling back to previously saved clientId`() {
+        var signInInvoked = false
+        val controller = createController(
+            initialClientId = "123-saved.apps.googleusercontent.com",
+            signInWithBrowser = { _, _ ->
+                signInInvoked = true
+                Result.success(OAuthTokens("a", "r", 999L))
+            },
+        )
+        try {
+            val job = controller.signInWithGoogle("   ") {}
+            assertNull(job)
+            assertFalse(signInInvoked)
+            assertEquals(AndroidSyncStatus.ERROR, controller.state.value.syncState.status)
+            assertEquals("Android Client ID cannot be empty", controller.state.value.syncState.statusMessage)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun `signOut cancels all concurrent queued syncNow jobs`() = runBlocking {
+        val enteredFirst = CompletableDeferred<Unit>()
+        val neverFinish = CompletableDeferred<Unit>()
+        val blockingTransport = object : UnauthorizedTransport() {
+            override suspend fun ensureFolder(accessToken: String, name: String, parentId: String?): String {
+                enteredFirst.complete(Unit)
+                neverFinish.await()
+                return "folder-$name"
+            }
+        }
+        val tokens = InMemoryTokenStore(OAuthTokens("acc", "ref", 999_999L))
+        val controller = createController(tokenStore = tokens, transport = blockingTransport)
+        try {
+            val job1 = controller.syncNow(isBackground = true)
+            enteredFirst.await()
+            val job2 = controller.syncNow(isBackground = true)
+
+            controller.signOut()
+            job1.join()
+            job2.join()
+
+            assertTrue(job1.isCancelled)
+            assertTrue(job2.isCancelled)
+            assertNull(tokens.load())
+            assertEquals(AndroidSyncStatus.SIGNED_OUT, controller.state.value.syncState.status)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun `background sync reload preserves newer active editor snapshot without clobbering live edits`() = runBlocking {
+        var now = 1_000L
+        val repo = newRepository()
+        val remoteNote = Note(
+            id = NoteId("n-remote"),
+            parentNoteId = null,
+            title = "Remote Mobile Note",
+            sortOrder = 1.0,
+            blocks = listOf(TextBlock(BlockId("b-remote"), TextStyle.PARAGRAPH, 1_500L, "Remote text")),
+            createdAtEpochMs = 1_500L,
+            updatedAtEpochMs = 1_500L,
+        )
+        val remoteJson = SketchfyJson.encodeToString(remoteNote).encodeToByteArray()
+
+        val pullTransport = object : UnauthorizedTransport() {
+            override suspend fun ensureFolder(accessToken: String, name: String, parentId: String?): String = "folder-$name"
+            override suspend fun listFiles(accessToken: String, parentId: String): List<DriveFileMetadata> =
+                if (parentId == "folder-notes") {
+                    listOf(DriveFileMetadata("f-remote", "n-remote.json", "folder-notes", "application/json"))
+                } else {
+                    emptyList()
+                }
+            override suspend fun uploadFile(
+                accessToken: String,
+                parentId: String,
+                name: String,
+                mimeType: String,
+                bytes: ByteArray,
+                existingFileId: String?,
+            ): DriveFileMetadata = DriveFileMetadata("f-$name", name, parentId, mimeType)
+            override suspend fun downloadFile(accessToken: String, fileId: String): ByteArray? =
+                if (fileId == "f-remote") remoteJson else null
+            override suspend fun getStartPageToken(accessToken: String): String = "1"
+            override suspend fun listChanges(accessToken: String, pageToken: String): DriveChangesPage =
+                DriveChangesPage(emptyList(), newStartPageToken = pageToken)
+        }
+
+        val controller = createController(
+            repository = repo,
+            tokenStore = InMemoryTokenStore(OAuthTokens("acc", "ref", 999_999L)),
+            transport = pullTransport,
+            clock = { now },
+        )
+        try {
+            val initialNote = controller.state.value.editorState!!.note
+            now = 2_000L
+            controller.dispatchEditorAction(EditorAction.UpdateTitle("Live Mobile Edit"))
+            assertEquals("Live Mobile Edit", controller.state.value.editorState!!.note.title)
+
+            // Simulate stale SQLite snapshot during reload
+            repo.saveNote(initialNote, markDirty = false)
+
+            val result = controller.syncNowAndAwait(isBackground = true)
+            assertTrue(result is SyncResult.Success && result.pulled == 1)
+            assertEquals("Live Mobile Edit", controller.state.value.editorState!!.note.title)
+            assertEquals(
+                "Live Mobile Edit",
+                controller.state.value.activeNotes.first { it.id == initialNote.id }.title,
+            )
+            assertTrue(controller.state.value.activeNotes.any { it.id == remoteNote.id })
         } finally {
             controller.close()
         }

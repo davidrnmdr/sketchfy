@@ -101,7 +101,9 @@ Complete this step when setting up the Sketchfy Android companion app.
    - **Name:** `Sketchfy Android`
    - **Package name:** `com.sketchfy.android`
    - **SHA-1 certificate fingerprint:** paste the SHA-1 value from above
-3. Click **Create** and copy the **Android Client ID**.
+3. Click **Create**, then open the newly created **`Sketchfy Android`** client, expand **Advanced settings**, check **Enable custom URI scheme**, and click **Save**.
+   - This allows Google to redirect back to `com.sketchfy.android:/oauth2redirect` after sign-in.
+4. Copy the **Android Client ID**.
    - Android uses **PKCE only**—Google does not issue a Client Secret for Android clients.
 
 ---
@@ -118,7 +120,20 @@ Complete this step when setting up the Sketchfy Android companion app.
 
 ---
 
+## Step 7 — Sign In Inside Sketchfy Android
+
+1. Install and launch **Sketchfy** on your Android device.
+2. Open the navigation drawer (`☰`) and tap **Settings** (or tap the sync status badge in the top bar).
+3. Paste your **Android Client ID** (from Step 5) and tap **Save ID** (stored in Android Keystore `EncryptedSharedPreferences`).
+4. Tap **Sign in with Google** and approve the `drive.file` permission in the Chrome Custom Tab.
+5. Android redirects back to Sketchfy (`com.sketchfy.android:/oauth2redirect`) and runs an initial sync, downloading your notes, images, and read-only Ink Canvases from Drive.
+
+---
+
 ## Troubleshooting
+
+- **`Error 400: invalid_request` (Custom URI scheme is not enabled):**
+  - Open your **Sketchfy Android** OAuth client in Google Cloud Console (**Google Auth Platform → Clients**), expand **Advanced settings**, enable **Custom URI scheme**, and click **Save**. Also verify the package name is `com.sketchfy.android` and the SHA-1 matches the keystore that signed your APK.
 
 - **`Error 403: access_denied` (App has not completed the Google verification process):**
   - If using **Option A (Testing)**, confirm your exact Google email is listed under **Google Auth Platform → Audience → Test users**.

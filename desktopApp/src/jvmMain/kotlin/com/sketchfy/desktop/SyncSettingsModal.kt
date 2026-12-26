@@ -63,6 +63,7 @@ internal fun SyncSettingsModal(
     loadInitialConfig: () -> GoogleOAuthConfig?,
     onSaveCredentials: (clientId: String, clientSecret: String) -> Unit,
     onSignIn: (clientId: String, clientSecret: String) -> Unit,
+    onCancelSignIn: () -> Unit = {},
     onSignOut: () -> Unit,
     onSyncNow: () -> Unit,
     onExportVault: () -> Unit = {},
@@ -77,6 +78,7 @@ internal fun SyncSettingsModal(
         loadInitialConfig = loadInitialConfig,
         onSaveCredentials = onSaveCredentials,
         onSignIn = onSignIn,
+        onCancelSignIn = onCancelSignIn,
         onSignOut = onSignOut,
         onSyncNow = onSyncNow,
         onExportVault = onExportVault,
@@ -92,6 +94,7 @@ private fun SyncSettingsModalContent(
     loadInitialConfig: () -> GoogleOAuthConfig?,
     onSaveCredentials: (clientId: String, clientSecret: String) -> Unit,
     onSignIn: (clientId: String, clientSecret: String) -> Unit,
+    onCancelSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onSyncNow: () -> Unit,
     onExportVault: () -> Unit,
@@ -194,24 +197,31 @@ private fun SyncSettingsModalContent(
 
                         Spacer(modifier = Modifier.weight(1f))
 
-                        if (!shouldShowSignInAction(syncState)) {
+                        if (syncState.isSigningIn) {
+                            ModalActionButton(
+                                label = "Cancel",
+                                accentColor = CatppuccinMocha.Red,
+                                enabled = true,
+                                onClick = onCancelSignIn,
+                            )
+                        } else if (!shouldShowSignInAction(syncState)) {
                             ModalActionButton(
                                 label = if (syncState.status == SyncStatusKind.SYNCING) "Syncing…" else "Sync Now",
                                 accentColor = CatppuccinMocha.Blue,
-                                enabled = syncState.status != SyncStatusKind.SYNCING && !syncState.isSigningIn,
+                                enabled = syncState.status != SyncStatusKind.SYNCING,
                                 onClick = onSyncNow,
                             )
                             ModalActionButton(
                                 label = "Sign Out",
                                 accentColor = CatppuccinMocha.Red,
-                                enabled = !syncState.isSigningIn,
+                                enabled = true,
                                 onClick = onSignOut,
                             )
                         } else {
                             ModalActionButton(
-                                label = if (syncState.isSigningIn) "Waiting for Browser…" else "Sign in with Google",
+                                label = "Sign in with Google",
                                 accentColor = CatppuccinMocha.Mauve,
-                                enabled = !syncState.isSigningIn,
+                                enabled = true,
                                 onClick = {
                                     onSignIn(
                                         clientIdState.text.toString(),

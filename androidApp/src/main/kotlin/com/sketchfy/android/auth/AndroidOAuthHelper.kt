@@ -46,6 +46,7 @@ internal sealed interface OAuthCallbackOutcome {
 }
 
 internal object AndroidOAuthRedirect {
+    const val DEFAULT_APP_SCHEME: String = "com.sketchfy.android"
     const val REDIRECT_PATH: String = "/oauth2redirect"
     const val GOOGLE_CLIENT_ID_SUFFIX: String = ".apps.googleusercontent.com"
 
@@ -58,13 +59,25 @@ internal object AndroidOAuthRedirect {
         return "com.googleusercontent.apps.$prefix"
     }
 
-    fun buildRedirectUri(clientId: String): String {
-        val scheme = reverseClientIdSchemeOrNull(clientId)
+    fun resolveRedirectScheme(
+        clientId: String,
+        configuredOAuthScheme: String = BuildConfig.CONFIGURED_OAUTH_SCHEME,
+    ): String {
+        val reversed = reverseClientIdSchemeOrNull(clientId)
             ?: throw IllegalArgumentException(
                 "Android OAuth Client ID must end with $GOOGLE_CLIENT_ID_SUFFIX",
             )
-        return "$scheme:$REDIRECT_PATH"
+        return if (configuredOAuthScheme.equals(reversed, ignoreCase = true)) {
+            reversed
+        } else {
+            DEFAULT_APP_SCHEME
+        }
     }
+
+    fun buildRedirectUri(
+        clientId: String,
+        configuredOAuthScheme: String = BuildConfig.CONFIGURED_OAUTH_SCHEME,
+    ): String = "${resolveRedirectScheme(clientId, configuredOAuthScheme)}:$REDIRECT_PATH"
 
     fun parseCallback(
         scheme: String?,
@@ -180,6 +193,7 @@ class AndroidOAuthHelper(
     private val http: HttpClient,
     private val timeoutMs: Long = DEFAULT_AUTH_TIMEOUT_MS,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val configuredOAuthScheme: String = BuildConfig.CONFIGURED_OAUTH_SCHEME,
 ) {
     private data class PendingAuthSession(
         val expectedScheme: String,
@@ -205,12 +219,14 @@ class AndroidOAuthHelper(
             return Result.failure(IllegalArgumentException("Android OAuth Client ID is required"))
         }
 
-        val expectedScheme = AndroidOAuthRedirect.reverseClientIdSchemeOrNull(trimmedId)
-            ?: return Result.failure(
+        if (AndroidOAuthRedirect.reverseClientIdSchemeOrNull(trimmedId) == null) {
+            return Result.failure(
                 IllegalArgumentException(
                     "Android Client ID must end with ${AndroidOAuthRedirect.GOOGLE_CLIENT_ID_SUFFIX}",
                 ),
             )
+        }
+        val expectedScheme = AndroidOAuthRedirect.resolveRedirectScheme(trimmedId, configuredOAuthScheme)
         val redirectUri = "$expectedScheme:${AndroidOAuthRedirect.REDIRECT_PATH}"
         val codeVerifier = AndroidPkceGenerator.generateCodeVerifier()
         val codeChallenge = AndroidPkceGenerator.computeS256Challenge(codeVerifier)

@@ -96,7 +96,8 @@ class NoteConflictMergerTest {
         val conflictCopy = assertIs<TextBlock>(outcome.merged.blocks[1])
         assertNotEquals(BlockId("b-1"), conflictCopy.id)
         assertEquals("[Conflict Copy] local offline text", conflictCopy.text)
-        assertEquals(200L, conflictCopy.updatedAtEpochMs)
+        assertEquals(301L, conflictCopy.updatedAtEpochMs)
+        assertEquals(301L, outcome.merged.updatedAtEpochMs)
     }
 
     @Test
@@ -179,14 +180,18 @@ class NoteConflictMergerTest {
 
         val headingCopy = assertIs<HeadingBlock>(outcome.merged.blocks[1])
         assertEquals("[Conflict Copy] Local Heading", headingCopy.text)
+        assertEquals(301L, headingCopy.updatedAtEpochMs)
 
         val imageCopy = assertIs<ImageBlock>(outcome.merged.blocks[3])
         assertEquals(ImageId("img-1"), imageCopy.imageId)
         assertEquals("[Conflict Copy] Local Cap", imageCopy.caption)
+        assertEquals(301L, imageCopy.updatedAtEpochMs)
 
         val inkCopy = assertIs<InkCanvasBlock>(outcome.merged.blocks[5])
         assertEquals(CanvasId("c-1"), inkCopy.canvasId)
         assertNotEquals(BlockId("b-k"), inkCopy.id)
+        assertEquals(301L, inkCopy.updatedAtEpochMs)
+        assertEquals(301L, outcome.merged.updatedAtEpochMs)
     }
 
     @Test

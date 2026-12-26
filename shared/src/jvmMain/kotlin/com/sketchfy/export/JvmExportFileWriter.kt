@@ -28,7 +28,15 @@ internal class JvmExportFileWriter(outputDir: Path) : ExportFileWriter {
 
     private fun resolveContained(relativePath: String): Path {
         val segments = relativePath.split('/')
-        require(segments.isNotEmpty() && segments.all { it.isNotEmpty() && it != "." && it != ".." }) {
+        require(
+            segments.isNotEmpty() && segments.all { segment ->
+                segment.isNotEmpty() &&
+                    segment != "." &&
+                    segment != ".." &&
+                    !segment.contains('\\') &&
+                    !segment.contains(':')
+            },
+        ) {
             "Invalid export relative path: $relativePath"
         }
         var current = rootDir

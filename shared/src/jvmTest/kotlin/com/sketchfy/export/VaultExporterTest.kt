@@ -30,6 +30,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -380,6 +381,20 @@ class VaultExporterTest {
         assertTrue(svg.contains("d=\"M 30 10 L 60 10\""), "Second variable-pressure segment must be present")
         assertTrue(svg.contains("stroke-width=\"4.24\"") || svg.contains("stroke-width=\"4.25\""), "Light-to-mid pressure width")
         assertTrue(svg.contains("stroke-width=\"7.3\""), "Mid-to-heavy pressure width")
+    }
+
+    @Test
+    fun jvmExportFileWriterRejectsWindowsPathSeparatorsAndColons() {
+        val writer = JvmExportFileWriter(outputDir)
+        assertFailsWith<IllegalArgumentException> {
+            writer.writeText("nested\\..\\escape.md", "nope")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            writer.writeText("C:drive.md", "nope")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            writer.writeBytes("ink/bad:name.svg", byteArrayOf(1, 2, 3))
+        }
     }
 
     private fun deleteRecursively(root: Path) {
