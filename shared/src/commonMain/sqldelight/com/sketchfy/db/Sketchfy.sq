@@ -42,6 +42,17 @@ CREATE TABLE sync_state (
     value TEXT NOT NULL
 );
 
+CREATE TABLE themes (
+    id TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    is_dark INTEGER NOT NULL,
+    palette_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER
+);
+
+CREATE INDEX idx_themes_deleted ON themes(deleted_at);
+
 upsertNote:
 INSERT INTO notes(id, parent_note_id, title, sort_order, blocks_json, created_at, updated_at, deleted_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -146,3 +157,22 @@ ON CONFLICT(key) DO UPDATE SET
 
 deleteSyncState:
 DELETE FROM sync_state WHERE key = ?;
+
+upsertTheme:
+INSERT INTO themes(id, name, is_dark, palette_json, updated_at, deleted_at)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+    name = excluded.name,
+    is_dark = excluded.is_dark,
+    palette_json = excluded.palette_json,
+    updated_at = excluded.updated_at,
+    deleted_at = excluded.deleted_at;
+
+selectThemeById:
+SELECT * FROM themes WHERE id = ?;
+
+selectActiveCustomThemes:
+SELECT * FROM themes WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC, id ASC;
+
+updateThemeDeletedAt:
+UPDATE themes SET deleted_at = ?, updated_at = ? WHERE id = ?;

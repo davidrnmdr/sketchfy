@@ -4,12 +4,15 @@ import com.sketchfy.data.ImageAssetStore
 import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.data.SyncDirtyEntry
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.ImageId
 import com.sketchfy.domain.model.InkCanvasData
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.SketchfyJson
+import com.sketchfy.domain.model.SketchfyThemeDefinition
+import com.sketchfy.domain.model.ThemeId
 import kotlinx.serialization.SerializationException
 
 class DriveSyncEngine(
@@ -77,6 +80,7 @@ class DriveSyncEngine(
         val inkId: String,
         val imagesId: String,
         val conflictsId: String,
+        val themesId: String,
     )
 
     private data class PullOutcome(
@@ -87,6 +91,7 @@ class DriveSyncEngine(
     private sealed interface PendingRemoteOp {
         class UpsertInk(val file: DriveFileMetadata, val canvas: InkCanvasData) : PendingRemoteOp
         class UpsertImage(val file: DriveFileMetadata, val imageId: ImageId, val ext: String, val bytes: ByteArray) : PendingRemoteOp
+        class UpsertTheme(val file: DriveFileMetadata, val theme: SketchfyThemeDefinition) : PendingRemoteOp
         class UpsertNote(val file: DriveFileMetadata, val note: Note) : PendingRemoteOp
         class Remove(val fileId: String, val entityType: String, val entityId: String) : PendingRemoteOp
     }
@@ -97,7 +102,8 @@ class DriveSyncEngine(
         val inkId = ensureCachedFolder(session, KEY_FOLDER_INK, FOLDER_INK, parentId = rootId)
         val imagesId = ensureCachedFolder(session, KEY_FOLDER_IMAGES, FOLDER_IMAGES, parentId = rootId)
         val conflictsId = ensureCachedFolder(session, KEY_FOLDER_CONFLICTS, FOLDER_CONFLICTS, parentId = rootId)
-        return DriveFolders(rootId, notesId, inkId, imagesId, conflictsId)
+        val themesId = ensureCachedFolder(session, KEY_FOLDER_THEMES, FOLDER_THEMES, parentId = rootId)
+        return DriveFolders(rootId, notesId, inkId, imagesId, conflictsId, themesId)
     }
 
     private suspend fun ensureCachedFolder(
@@ -125,6 +131,7 @@ class DriveSyncEngine(
         val startToken = session.execute { token -> transport.getStartPageToken(token) }
         val inkFiles = session.execute { token -> transport.listFiles(token, folders.inkId) }.filterNot { it.trashed }
         val imageFiles = session.execute { token -> transport.listFiles(token, folders.imagesId) }.filterNot { it.trashed }
+        val themeFiles = session.execute { token -> transport.listFiles(token, folders.themesId) }.filterNot { it.trashed }
         val noteFiles = session.execute { token -> transport.listFiles(token, folders.notesId) }.filterNot { it.trashed }
 
         val pending = mutableListOf<PendingRemoteOp>()
@@ -132,6 +139,9 @@ class DriveSyncEngine(
             fetchUpsertOp(session, folders, file)?.let(pending::add)
         }
         for (file in imageFiles) {
+            fetchUpsertOp(session, folders, file)?.let(pending::add)
+        }
+        for (file in themeFiles) {
             fetchUpsertOp(session, folders, file)?.let(pending::add)
         }
         for (file in noteFiles) {
@@ -206,6 +216,15 @@ class DriveSyncEngine(
             val bytes = downloadOrNull(session, file.fileId) ?: return null
             PendingRemoteOp.UpsertImage(file, parsed.first, parsed.second, bytes)
         }
+        folders.themesId -> {
+            if (!file.name.endsWith(".json")) return null
+            val bytes = downloadOrNull(session, file.fileId) ?: return null
+            val theme = decodeOrNull<SketchfyThemeDefinition>(bytes) ?: return null
+            if (theme.id.value.isBlank() || BuiltInThemes.isBuiltInId(theme.id) || theme.name.isBlank()) {
+                return null
+            }
+            PendingRemoteOp.UpsertTheme(file, theme.copy(name = theme.name.trim(), isBuiltIn = false))
+        }
         folders.notesId -> {
             if (!file.name.endsWith(".json")) return null
             val bytes = downloadOrNull(session, file.fileId) ?: return null
@@ -238,6 +257,7 @@ class DriveSyncEngine(
                 folders.imagesId -> parseImageFileName(file.name)?.let { (id, ext) ->
                     ENTITY_TYPE_IMAGE to "${id.value}.$ext"
                 }
+                folders.themesId -> file.name.removeSuffixIfPresent(".json")?.let { ENTITY_TYPE_THEME to it }
                 else -> null
             }
             if (parsed != null) {
@@ -268,6 +288,11 @@ class DriveSyncEngine(
                 }
                 is PendingRemoteOp.UpsertImage -> {
                     if (applyPulledImage(op.file, op.imageId, op.ext, op.bytes, pendingDirtyByKey)) {
+                        pulled++
+                    }
+                }
+                is PendingRemoteOp.UpsertTheme -> {
+                    if (applyPulledTheme(op.file, op.theme, pendingDirtyByKey)) {
                         pulled++
                     }
                 }
@@ -438,6 +463,48 @@ class DriveSyncEngine(
         return true
     }
 
+    private fun applyPulledTheme(
+        file: DriveFileMetadata,
+        remote: SketchfyThemeDefinition,
+        pendingDirtyByKey: Map<Pair<String, String>, SyncDirtyEntry>,
+    ): Boolean {
+        cacheFileMapping(ENTITY_TYPE_THEME, remote.id.value, file.fileId)
+        val local = repo.getCustomTheme(remote.id)
+        if (local == null) {
+            val pendingTombstone = pendingDirtyByKey[ENTITY_TYPE_THEME to remote.id.value]
+            if (pendingTombstone != null && pendingTombstone.updatedAtEpochMs >= remote.updatedAtEpochMs) {
+                return false
+            }
+            repo.saveCustomTheme(remote, markDirty = false)
+            setEntityLastSyncedAt(ENTITY_TYPE_THEME, remote.id.value, remote.updatedAtEpochMs)
+            clearPendingDirty(ENTITY_TYPE_THEME, remote.id.value, pendingDirtyByKey)
+            return true
+        }
+        if (local == remote) {
+            setEntityLastSyncedAt(ENTITY_TYPE_THEME, remote.id.value, remote.updatedAtEpochMs)
+            clearPendingDirty(ENTITY_TYPE_THEME, remote.id.value, pendingDirtyByKey)
+            return false
+        }
+
+        val lastSyncedAtMs = getEntityLastSyncedAt(ENTITY_TYPE_THEME, remote.id.value)
+        val localChanged = local.updatedAtEpochMs > lastSyncedAtMs
+        val remoteWins = if (!localChanged) {
+            remote.updatedAtEpochMs >= local.updatedAtEpochMs
+        } else {
+            remote.updatedAtEpochMs > local.updatedAtEpochMs
+        }
+        if (remoteWins) {
+            repo.saveCustomTheme(remote, markDirty = false)
+            setEntityLastSyncedAt(ENTITY_TYPE_THEME, remote.id.value, remote.updatedAtEpochMs)
+            clearPendingDirty(ENTITY_TYPE_THEME, remote.id.value, pendingDirtyByKey)
+            return true
+        }
+        if ((ENTITY_TYPE_THEME to remote.id.value) !in pendingDirtyByKey) {
+            repo.markEntityDirty(ENTITY_TYPE_THEME, remote.id.value)
+        }
+        return false
+    }
+
     private fun applyRemoval(
         op: PendingRemoteOp.Remove,
         pendingDirtyByKey: Map<Pair<String, String>, SyncDirtyEntry>,
@@ -499,6 +566,24 @@ class DriveSyncEngine(
                 }
                 false
             }
+            ENTITY_TYPE_THEME -> {
+                val themeId = ThemeId(op.entityId)
+                if (BuiltInThemes.isBuiltInId(themeId)) return false
+                val local = repo.getCustomTheme(themeId)
+                repo.deleteSyncState(lastSyncedKey(ENTITY_TYPE_THEME, op.entityId))
+                if (local == null) {
+                    clearPendingDirty(ENTITY_TYPE_THEME, op.entityId, pendingDirtyByKey)
+                    false
+                } else if (hasPendingDirty) {
+                    // Preserve unsynced local edits; push phase will re-create the remote file.
+                    false
+                } else if (local.deletedAtEpochMs != null) {
+                    false
+                } else {
+                    repo.softDeleteCustomTheme(themeId, markDirty = false)
+                    true
+                }
+            }
             else -> false
         }
     }
@@ -530,6 +615,7 @@ class DriveSyncEngine(
         ENTITY_TYPE_NOTE -> pushNoteEntry(session, folders, entry)
         ENTITY_TYPE_INK -> pushInkEntry(session, folders, entry)
         ENTITY_TYPE_IMAGE -> pushImageEntry(session, folders, entry)
+        ENTITY_TYPE_THEME -> pushThemeEntry(session, folders, entry)
         else -> false
     }
 
@@ -630,6 +716,42 @@ class DriveSyncEngine(
         return true
     }
 
+    private suspend fun pushThemeEntry(
+        session: AuthSession,
+        folders: DriveFolders,
+        entry: SyncDirtyEntry,
+    ): Boolean {
+        val themeId = ThemeId(entry.entityId)
+        if (BuiltInThemes.isBuiltInId(themeId)) {
+            repo.clearDirtyEntryIfUnchanged(entry.entityType, entry.entityId, entry.updatedAtEpochMs)
+            return false
+        }
+        val theme = repo.getCustomTheme(themeId)
+        val existingFileId = repo.getSyncState(entityFileKey(ENTITY_TYPE_THEME, entry.entityId))
+        if (theme == null) {
+            val deleted = deleteRemoteIfKnown(session, ENTITY_TYPE_THEME, entry.entityId, existingFileId)
+            repo.deleteSyncState(lastSyncedKey(ENTITY_TYPE_THEME, entry.entityId))
+            repo.clearDirtyEntryIfUnchanged(entry.entityType, entry.entityId, entry.updatedAtEpochMs)
+            return deleted
+        }
+
+        val bytes = SketchfyJson.encodeToString(SketchfyThemeDefinition.serializer(), theme).encodeToByteArray()
+        val uploaded = uploadWithStaleIdRecovery(
+            session = session,
+            entityType = ENTITY_TYPE_THEME,
+            entityId = entry.entityId,
+            parentId = folders.themesId,
+            name = "${theme.id.value}.json",
+            mimeType = MIME_JSON,
+            bytes = bytes,
+            existingFileId = existingFileId,
+        )
+        cacheFileMapping(ENTITY_TYPE_THEME, entry.entityId, uploaded.fileId)
+        setEntityLastSyncedAt(ENTITY_TYPE_THEME, entry.entityId, theme.updatedAtEpochMs)
+        repo.clearDirtyEntryIfUnchanged(entry.entityType, entry.entityId, entry.updatedAtEpochMs)
+        return true
+    }
+
     private suspend fun uploadWithStaleIdRecovery(
         session: AuthSession,
         entityType: String,
@@ -687,6 +809,7 @@ class DriveSyncEngine(
         repo.deleteSyncState(KEY_FOLDER_INK)
         repo.deleteSyncState(KEY_FOLDER_IMAGES)
         repo.deleteSyncState(KEY_FOLDER_CONFLICTS)
+        repo.deleteSyncState(KEY_FOLDER_THEMES)
     }
 
     private fun cacheFileMapping(entityType: String, entityId: String, fileId: String) {
@@ -735,6 +858,7 @@ class DriveSyncEngine(
         const val ENTITY_TYPE_NOTE = "note"
         const val ENTITY_TYPE_INK = "ink"
         const val ENTITY_TYPE_IMAGE = "image"
+        const val ENTITY_TYPE_THEME = "theme"
 
         const val KEY_START_PAGE_TOKEN = "drive.startPageToken"
         const val KEY_FOLDER_ROOT = "drive.folder.root"
@@ -742,12 +866,14 @@ class DriveSyncEngine(
         const val KEY_FOLDER_INK = "drive.folder.ink"
         const val KEY_FOLDER_IMAGES = "drive.folder.images"
         const val KEY_FOLDER_CONFLICTS = "drive.folder.conflicts"
+        const val KEY_FOLDER_THEMES = "drive.folder.themes"
 
         private const val FOLDER_ROOT = "Sketchfy"
         private const val FOLDER_NOTES = "notes"
         private const val FOLDER_INK = "ink"
         private const val FOLDER_IMAGES = "images"
         private const val FOLDER_CONFLICTS = "conflicts"
+        private const val FOLDER_THEMES = "themes"
         private const val MIME_JSON = "application/json"
     }
 }

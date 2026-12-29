@@ -6,6 +6,7 @@ import com.sketchfy.data.JvmInkCanvasStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.db.SketchfyDatabase
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.ImageBlock
 import com.sketchfy.domain.model.ImageId
@@ -15,12 +16,14 @@ import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.PaperBackground
 import com.sketchfy.domain.model.SketchfyJson
+import com.sketchfy.domain.model.SketchfyThemeDefinition
 import com.sketchfy.domain.model.Stroke
 import com.sketchfy.domain.model.StrokeId
 import com.sketchfy.domain.model.StrokePoint
 import com.sketchfy.domain.model.StrokeTool
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.domain.model.ThemeId
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import java.nio.file.Files
@@ -724,6 +727,248 @@ class DriveSyncEngineTest {
         assertEquals(1, secondPull.pulled)
         assertEquals("After Junk", deviceB.repo.getNote(NoteId("n-after"))?.title)
         assertTrue(deviceB.repo.getSyncState(DriveSyncEngine.KEY_START_PAGE_TOKEN) != tokenAfterFirst)
+    }
+
+    @Test
+    fun customThemeBootstrapSyncPreservesDeviceActiveTheme() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+        deviceB.repo.setActiveThemeId(ThemeId.DEFAULT_LIGHT)
+
+        val customTheme = SketchfyThemeDefinition(
+            id = ThemeId("theme-gruvbox"),
+            name = "Gruvbox Dark",
+            isDark = true,
+            palette = BuiltInThemes.CatppuccinMocha.palette.copy(
+                background = 0xFF282828L.toInt(),
+                primary = 0xFFFABD2FL.toInt(),
+            ),
+            updatedAtEpochMs = 1_000L,
+        )
+        deviceA.repo.saveCustomTheme(customTheme)
+
+        val pushResult = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(1, pushResult.pushed)
+        assertTrue(deviceA.repo.listDirtyEntries().isEmpty())
+
+        val themesFolderId = assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_THEMES))
+        val remoteFiles = drive.listFiles("valid-token", themesFolderId)
+        assertEquals(listOf("theme-gruvbox.json"), remoteFiles.map { it.name })
+
+        val pullResult = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, pullResult.pulled)
+        assertEquals(0, pullResult.pushed)
+        assertEquals(customTheme, deviceB.repo.getCustomTheme(customTheme.id))
+        assertEquals(ThemeId.DEFAULT_LIGHT, deviceB.repo.getActiveThemeId())
+        assertEquals(BuiltInThemes.DefaultLight, deviceB.repo.resolveActiveTheme())
+        assertTrue(deviceB.repo.listDirtyEntries().isEmpty())
+    }
+
+    @Test
+    fun customThemeIncrementalSyncUsesLwwAndPropagatesSoftDeleteFallback() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        val themeId = ThemeId("theme-lww")
+        val initial = SketchfyThemeDefinition(
+            id = themeId,
+            name = "Ocean",
+            isDark = true,
+            palette = BuiltInThemes.DefaultDark.palette,
+            updatedAtEpochMs = 1_000L,
+        )
+        deviceA.repo.saveCustomTheme(initial)
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+
+        // Device A edits with newer timestamp; Device B pulls via changes.list
+        deviceA.nowMs = 2_000L
+        val updated = initial.copy(
+            name = "Deep Ocean",
+            palette = initial.palette.copy(primary = 0xFF00B4D8L.toInt()),
+            updatedAtEpochMs = 2_000L,
+        )
+        deviceA.repo.saveCustomTheme(updated)
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        val pullUpdate = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, pullUpdate.pulled)
+        assertEquals(updated, deviceB.repo.getCustomTheme(themeId))
+
+        // Older remote edit must NOT overwrite newer local theme on Device B
+        val themesFolderId = assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_THEMES))
+        val existingFileId = assertNotNull(deviceA.repo.getSyncState("drive.file.theme.${themeId.value}"))
+        val staleRemote = initial.copy(name = "Stale Ocean", updatedAtEpochMs = 1_500L)
+        drive.uploadFile(
+            accessToken = "valid-token",
+            parentId = themesFolderId,
+            name = "${themeId.value}.json",
+            mimeType = "application/json",
+            bytes = SketchfyJson.encodeToString(SketchfyThemeDefinition.serializer(), staleRemote).encodeToByteArray(),
+            existingFileId = existingFileId,
+        )
+        deviceB.engine.syncNow()
+        assertEquals(updated, deviceB.repo.getCustomTheme(themeId))
+
+        // Device B activates custom theme; Device A soft-deletes it and syncs
+        deviceB.repo.setActiveThemeId(themeId)
+        assertEquals(updated, deviceB.repo.resolveActiveTheme())
+
+        deviceA.nowMs = 3_000L
+        assertTrue(deviceA.repo.softDeleteCustomTheme(themeId).isSuccess)
+        val pushDelete = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(1, pushDelete.pushed)
+
+        val pullDelete = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, pullDelete.pulled)
+        assertNotNull(deviceB.repo.getCustomTheme(themeId)?.deletedAtEpochMs)
+        assertEquals(ThemeId.CATPPUCCIN_MOCHA, deviceB.repo.resolveActiveTheme().id)
+    }
+
+    @Test
+    fun malformedAndSpoofedBuiltInThemesSkipSafelyAndStaleThemeFileIdRecovers() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        val validTheme = SketchfyThemeDefinition(
+            id = ThemeId("theme-valid"),
+            name = "Valid Theme",
+            isDark = true,
+            palette = BuiltInThemes.DefaultDark.palette,
+            updatedAtEpochMs = 1_000L,
+        )
+        deviceA.repo.saveCustomTheme(validTheme)
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        val themesFolderId = assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_THEMES))
+        drive.uploadFile("valid-token", themesFolderId, "bad.json", "application/json", "{corrupt".encodeToByteArray())
+        drive.uploadFile(
+            "valid-token",
+            themesFolderId,
+            "catppuccin-mocha.json",
+            "application/json",
+            SketchfyJson.encodeToString(
+                SketchfyThemeDefinition.serializer(),
+                BuiltInThemes.CatppuccinMocha.copy(name = "Spoofed", isBuiltIn = false, updatedAtEpochMs = 9_999L),
+            ).encodeToByteArray(),
+        )
+        drive.uploadFile(
+            "valid-token",
+            themesFolderId,
+            "blank-name.json",
+            "application/json",
+            SketchfyJson.encodeToString(
+                SketchfyThemeDefinition.serializer(),
+                validTheme.copy(id = ThemeId("theme-blank"), name = "   "),
+            ).encodeToByteArray(),
+        )
+
+        val firstPull = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, firstPull.pulled)
+        assertEquals(validTheme, deviceB.repo.getCustomTheme(validTheme.id))
+        assertNull(deviceB.repo.getCustomTheme(ThemeId.CATPPUCCIN_MOCHA))
+        assertNull(deviceB.repo.getCustomTheme(ThemeId("theme-blank")))
+        val tokenAfterFirst = assertNotNull(deviceB.repo.getSyncState(DriveSyncEngine.KEY_START_PAGE_TOKEN))
+
+        // Simulate stale cached file ID (404) on push from Device A
+        val staleFileId = assertNotNull(deviceA.repo.getSyncState("drive.file.theme.${validTheme.id.value}"))
+        drive.removeFileSilently(staleFileId)
+
+        deviceA.nowMs = 2_000L
+        val editedTheme = validTheme.copy(name = "Valid Theme v2", updatedAtEpochMs = 2_000L)
+        deviceA.repo.saveCustomTheme(editedTheme)
+        val recoveredPush = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(1, recoveredPush.pushed)
+        val newFileId = assertNotNull(deviceA.repo.getSyncState("drive.file.theme.${validTheme.id.value}"))
+        assertTrue(newFileId != staleFileId)
+
+        val secondPull = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, secondPull.pulled)
+        assertEquals(editedTheme, deviceB.repo.getCustomTheme(validTheme.id))
+        assertTrue(deviceB.repo.getSyncState(DriveSyncEngine.KEY_START_PAGE_TOKEN) != tokenAfterFirst)
+    }
+
+    @Test
+    fun deletedThemesFolderClearsCachedIdAndRecoversNextSync() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+
+        deviceA.repo.saveCustomTheme(
+            SketchfyThemeDefinition(
+                id = ThemeId("theme-folder-1"),
+                name = "Before Folder Delete",
+                isDark = true,
+                palette = BuiltInThemes.DefaultDark.palette,
+                updatedAtEpochMs = 1_000L,
+            ),
+        )
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+
+        val staleThemesFolderId = assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_THEMES))
+        drive.deleteFolderSilently(staleThemesFolderId)
+
+        deviceA.nowMs = 2_000L
+        deviceA.repo.saveCustomTheme(
+            SketchfyThemeDefinition(
+                id = ThemeId("theme-folder-2"),
+                name = "After Folder Delete",
+                isDark = false,
+                palette = BuiltInThemes.DefaultLight.palette,
+                updatedAtEpochMs = 2_000L,
+            ),
+        )
+
+        val error = assertIs<SyncResult.NetworkError>(deviceA.engine.syncNow())
+        assertTrue(error.message.isNotBlank())
+        assertNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_THEMES))
+
+        val recovered = assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertEquals(1, recovered.pushed)
+        assertNotNull(deviceA.repo.getSyncState(DriveSyncEngine.KEY_FOLDER_THEMES))
+        assertTrue(deviceA.repo.listDirtyEntries().isEmpty())
+    }
+
+    @Test
+    fun remoteThemeFileRemovalSoftDeletesCleanThemeAndPreservesUnsyncedLocalEdit() = runBlocking {
+        val drive = FakeDriveTransport()
+        val deviceA = createDevice("device-a", drive)
+        val deviceB = createDevice("device-b", drive)
+
+        val cleanId = ThemeId("theme-clean-remove")
+        val dirtyId = ThemeId("theme-dirty-remove")
+        val cleanTheme = SketchfyThemeDefinition(
+            id = cleanId,
+            name = "Clean Remove",
+            isDark = true,
+            palette = BuiltInThemes.DefaultDark.palette,
+            updatedAtEpochMs = 1_000L,
+        )
+        val dirtyTheme = cleanTheme.copy(id = dirtyId, name = "Dirty Remove")
+
+        deviceA.repo.saveCustomTheme(cleanTheme)
+        deviceA.repo.saveCustomTheme(dirtyTheme)
+        assertIs<SyncResult.Success>(deviceA.engine.syncNow())
+        assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+
+        // Delete both files directly on Drive (simulating removal outside the app)
+        val cleanFileId = assertNotNull(deviceA.repo.getSyncState("drive.file.theme.${cleanId.value}"))
+        val dirtyFileId = assertNotNull(deviceA.repo.getSyncState("drive.file.theme.${dirtyId.value}"))
+        drive.deleteFile("valid-token", cleanFileId)
+        drive.deleteFile("valid-token", dirtyFileId)
+
+        // Device B edits dirtyId locally (unsynced) and leaves cleanId untouched
+        deviceB.nowMs = 2_000L
+        deviceB.repo.saveCustomTheme(dirtyTheme.copy(name = "Edited Offline", updatedAtEpochMs = 2_000L))
+
+        val syncB = assertIs<SyncResult.Success>(deviceB.engine.syncNow())
+        assertEquals(1, syncB.pulled)
+        assertEquals(1, syncB.pushed)
+        assertNotNull(deviceB.repo.getCustomTheme(cleanId)?.deletedAtEpochMs)
+        assertNull(deviceB.repo.getCustomTheme(dirtyId)?.deletedAtEpochMs)
+        assertEquals("Edited Offline", deviceB.repo.getCustomTheme(dirtyId)?.name)
     }
 
     private data class TestDevice(

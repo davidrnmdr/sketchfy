@@ -4,6 +4,7 @@ import com.sketchfy.db.SketchfyDatabase
 import com.sketchfy.domain.markdown.InlineMarkupParser
 import com.sketchfy.domain.model.Block
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CodeBlock
 import com.sketchfy.domain.model.HeadingBlock
 import com.sketchfy.domain.model.ImageBlock
@@ -11,7 +12,10 @@ import com.sketchfy.domain.model.InkCanvasBlock
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.SketchfyJson
+import com.sketchfy.domain.model.SketchfyThemeDefinition
 import com.sketchfy.domain.model.TextBlock
+import com.sketchfy.domain.model.ThemeId
+import com.sketchfy.domain.model.ThemePalette
 import kotlinx.serialization.encodeToString
 
 data class SearchHit(
@@ -287,6 +291,78 @@ class NoteRepository(
         queries.deleteSyncState(key)
     }
 
+    fun saveCustomTheme(theme: SketchfyThemeDefinition, markDirty: Boolean = true) {
+        require(theme.id.value.isNotBlank()) { "Custom Theme id cannot be blank" }
+        require(!BuiltInThemes.isBuiltInId(theme.id)) {
+            "Cannot overwrite built-in Theme: ${theme.id.value}"
+        }
+        val trimmedName = theme.name.trim()
+        require(trimmedName.isNotEmpty()) { "Custom Theme name cannot be blank" }
+
+        val paletteJson = SketchfyJson.encodeToString(theme.palette)
+        db.transaction {
+            queries.upsertTheme(
+                id = theme.id.value,
+                name = trimmedName,
+                is_dark = if (theme.isDark) 1L else 0L,
+                palette_json = paletteJson,
+                updated_at = theme.updatedAtEpochMs,
+                deleted_at = theme.deletedAtEpochMs,
+            )
+            if (markDirty) {
+                markThemeDirty(theme.id)
+            }
+        }
+    }
+
+    fun getCustomTheme(id: ThemeId): SketchfyThemeDefinition? =
+        queries.selectThemeById(id.value, ::toDomainTheme).executeAsOneOrNull()
+
+    fun listActiveCustomThemes(): List<SketchfyThemeDefinition> =
+        queries.selectActiveCustomThemes(::toDomainTheme).executeAsList()
+
+    fun listAllAvailableThemes(): List<SketchfyThemeDefinition> =
+        BuiltInThemes.all + listActiveCustomThemes()
+
+    fun softDeleteCustomTheme(id: ThemeId, markDirty: Boolean = true): Result<Unit> {
+        if (BuiltInThemes.isBuiltInId(id)) {
+            return Result.failure(IllegalArgumentException("Cannot delete built-in Theme: ${id.value}"))
+        }
+        return db.transactionWithResult {
+            val existing = queries.selectThemeById(id.value).executeAsOneOrNull()
+                ?: return@transactionWithResult Result.failure(
+                    IllegalArgumentException("Custom Theme not found: ${id.value}"),
+                )
+            if (existing.deleted_at == null) {
+                val now = clock()
+                queries.updateThemeDeletedAt(deleted_at = now, updated_at = now, id = id.value)
+                if (markDirty) {
+                    markThemeDirty(id, now)
+                }
+            }
+            Result.success(Unit)
+        }
+    }
+
+    fun getActiveThemeId(): ThemeId =
+        getSyncState(KEY_ACTIVE_THEME_ID)?.takeIf { it.isNotBlank() }?.let(::ThemeId)
+            ?: ThemeId.CATPPUCCIN_MOCHA
+
+    fun setActiveThemeId(id: ThemeId) {
+        setSyncState(KEY_ACTIVE_THEME_ID, id.value)
+    }
+
+    fun resolveActiveTheme(): SketchfyThemeDefinition {
+        val activeId = getActiveThemeId()
+        BuiltInThemes.byId(activeId)?.let { return it }
+        val custom = getCustomTheme(activeId)
+        return if (custom != null && custom.deletedAtEpochMs == null) {
+            custom
+        } else {
+            BuiltInThemes.CatppuccinMocha
+        }
+    }
+
     private fun isDescendant(candidateAncestor: NoteId, startNode: NoteId): Boolean {
         val visited = mutableSetOf<String>()
         var current: String? = startNode.value
@@ -400,6 +476,31 @@ class NoteRepository(
         )
     }
 
+    private fun markThemeDirty(id: ThemeId, timestamp: Long = clock()) {
+        queries.upsertSyncDirty(
+            entity_type = ENTITY_TYPE_THEME,
+            entity_id = id.value,
+            updated_at = timestamp,
+        )
+    }
+
+    private fun toDomainTheme(
+        id: String,
+        name: String,
+        isDark: Long,
+        paletteJson: String,
+        updatedAt: Long,
+        deletedAt: Long?,
+    ): SketchfyThemeDefinition = SketchfyThemeDefinition(
+        id = ThemeId(id),
+        name = name,
+        isDark = isDark != 0L,
+        palette = SketchfyJson.decodeFromString<ThemePalette>(paletteJson),
+        isBuiltIn = false,
+        updatedAtEpochMs = updatedAt,
+        deletedAtEpochMs = deletedAt,
+    )
+
     private fun toDomainNote(
         id: String,
         parentNoteId: String?,
@@ -421,7 +522,9 @@ class NoteRepository(
     )
 
     companion object {
+        const val KEY_ACTIVE_THEME_ID = "ui.activeThemeId"
         private const val ENTITY_TYPE_NOTE = "note"
+        private const val ENTITY_TYPE_THEME = "theme"
         private const val MAX_SNIPPET_LENGTH = 160
 
         internal fun sanitizeFtsQuery(raw: String): String? {

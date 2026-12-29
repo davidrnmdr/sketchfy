@@ -3,17 +3,22 @@ package com.sketchfy.data
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.sketchfy.db.SketchfyDatabase
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CodeBlock
 import com.sketchfy.domain.model.HeadingBlock
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
+import com.sketchfy.domain.model.SketchfyThemeDefinition
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.domain.model.ThemeId
+import com.sketchfy.sync.DriveSyncEngine
 import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -409,6 +414,128 @@ class NoteRepositoryTest {
                 val repo = NoteRepository(SketchfyDatabase(secondDriver)) { 2_000L }
                 assertEquals(note, repo.getNote(noteId))
                 assertTrue(repo.search("Saved").any { it.noteId == noteId })
+            }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun freshDatabaseDefaultsActiveThemeToCatppuccinAndListsBuiltInsInOrder() {
+        assertEquals(ThemeId.CATPPUCCIN_MOCHA, repository.getActiveThemeId())
+        assertEquals(BuiltInThemes.CatppuccinMocha, repository.resolveActiveTheme())
+        assertEquals(
+            listOf(ThemeId.CATPPUCCIN_MOCHA, ThemeId.DEFAULT_DARK, ThemeId.DEFAULT_LIGHT),
+            repository.listAllAvailableThemes().map { it.id },
+        )
+        assertTrue(repository.listActiveCustomThemes().isEmpty())
+    }
+
+    @Test
+    fun saveCustomThemePersistsMarksDirtyForcesNonBuiltInAndValidatesInputs() {
+        val customId = ThemeId("theme-nord")
+        val palette = BuiltInThemes.DefaultDark.palette.copy(primary = 0xFF88C0D0L.toInt())
+        val theme = SketchfyThemeDefinition(
+            id = customId,
+            name = "Nordic",
+            isDark = true,
+            palette = palette,
+            isBuiltIn = true,
+            updatedAtEpochMs = 1_500L,
+            deletedAtEpochMs = null,
+        )
+
+        nowMs = 1_500L
+        repository.saveCustomTheme(theme)
+
+        val loaded = assertNotNull(repository.getCustomTheme(customId))
+        assertEquals(theme.copy(isBuiltIn = false), loaded)
+        assertEquals(
+            listOf(SyncDirtyEntry(DriveSyncEngine.ENTITY_TYPE_THEME, customId.value, 1_500L)),
+            repository.listDirtyEntries(),
+        )
+
+        for (builtIn in BuiltInThemes.all) {
+            assertFailsWith<IllegalArgumentException> {
+                repository.saveCustomTheme(builtIn.copy(name = "Hijacked"))
+            }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            repository.saveCustomTheme(theme.copy(id = ThemeId("theme-blank"), name = "   "))
+        }
+    }
+
+    @Test
+    fun listAllAvailableThemesSortsActiveCustomThemesCaseInsensitivelyThenById() {
+        val basePalette = BuiltInThemes.DefaultLight.palette
+        repository.saveCustomTheme(SketchfyThemeDefinition(ThemeId("id-z"), "zephyr", false, basePalette, updatedAtEpochMs = 100L))
+        repository.saveCustomTheme(SketchfyThemeDefinition(ThemeId("id-b"), "Amber", false, basePalette, updatedAtEpochMs = 100L))
+        repository.saveCustomTheme(SketchfyThemeDefinition(ThemeId("id-a"), "amber", false, basePalette, updatedAtEpochMs = 100L))
+        repository.saveCustomTheme(
+            SketchfyThemeDefinition(
+                id = ThemeId("id-deleted"),
+                name = "Aardvark",
+                isDark = false,
+                palette = basePalette,
+                updatedAtEpochMs = 100L,
+                deletedAtEpochMs = 200L,
+            ),
+        )
+
+        assertEquals(
+            listOf("catppuccin-mocha", "default-dark", "default-light", "id-a", "id-b", "id-z"),
+            repository.listAllAvailableThemes().map { it.id.value },
+        )
+    }
+
+    @Test
+    fun softDeleteCustomThemeHidesItRejectsBuiltInsAndFallsBackActiveTheme() {
+        val customId = ThemeId("theme-solar")
+        val theme = SketchfyThemeDefinition(
+            id = customId,
+            name = "Solarized",
+            isDark = false,
+            palette = BuiltInThemes.DefaultLight.palette,
+            updatedAtEpochMs = 1_000L,
+        )
+        repository.saveCustomTheme(theme, markDirty = false)
+        repository.setActiveThemeId(customId)
+        assertEquals(theme, repository.resolveActiveTheme())
+
+        assertTrue(repository.softDeleteCustomTheme(ThemeId.CATPPUCCIN_MOCHA).isFailure)
+        assertTrue(repository.softDeleteCustomTheme(ThemeId.DEFAULT_DARK).isFailure)
+        assertTrue(repository.softDeleteCustomTheme(ThemeId.DEFAULT_LIGHT).isFailure)
+        assertTrue(repository.softDeleteCustomTheme(ThemeId("does-not-exist")).isFailure)
+
+        nowMs = 2_500L
+        assertTrue(repository.softDeleteCustomTheme(customId).isSuccess)
+        assertTrue(repository.listActiveCustomThemes().isEmpty())
+
+        val tombstone = assertNotNull(repository.getCustomTheme(customId))
+        assertEquals(2_500L, tombstone.deletedAtEpochMs)
+        assertEquals(2_500L, tombstone.updatedAtEpochMs)
+        assertEquals(
+            listOf(SyncDirtyEntry(DriveSyncEngine.ENTITY_TYPE_THEME, customId.value, 2_500L)),
+            repository.listDirtyEntries(),
+        )
+        assertEquals(BuiltInThemes.CatppuccinMocha, repository.resolveActiveTheme())
+    }
+
+    @Test
+    fun setActiveThemeIdPersistsLocallyAcrossRepositoryInstancesWithoutMarkingDirty() {
+        val tempDir = Files.createTempDirectory("sketchfy-active-theme-test")
+        try {
+            val dbPath = tempDir.resolve("sketchfy.db")
+            DesktopDriverFactory.createDriver(dbPath).use { firstDriver ->
+                val repo = NoteRepository(SketchfyDatabase(firstDriver)) { 1_000L }
+                repo.setActiveThemeId(ThemeId.DEFAULT_LIGHT)
+                assertTrue(repo.listDirtyEntries().isEmpty())
+            }
+            DesktopDriverFactory.createDriver(dbPath).use { secondDriver ->
+                val repo = NoteRepository(SketchfyDatabase(secondDriver)) { 2_000L }
+                assertEquals(ThemeId.DEFAULT_LIGHT, repo.getActiveThemeId())
+                assertEquals(BuiltInThemes.DefaultLight, repo.resolveActiveTheme())
+                assertTrue(repo.listDirtyEntries().isEmpty())
             }
         } finally {
             tempDir.toFile().deleteRecursively()

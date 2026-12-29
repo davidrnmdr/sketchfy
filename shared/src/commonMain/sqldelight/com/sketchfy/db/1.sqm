@@ -1,0 +1,10 @@
+CREATE TABLE IF NOT EXISTS themes (
+    id TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    is_dark INTEGER NOT NULL,
+    palette_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_themes_deleted ON themes(deleted_at);
