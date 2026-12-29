@@ -1,18 +1,18 @@
-# Sketchfy Plan 2: Desktop Shell, Block Editor, LaTeX, Code, Links & Discoverability
+# Sketchify Plan 2: Desktop Shell, Block Editor, LaTeX, Code, Links & Discoverability
 
 > **For agentic workers:** REQUIRED SUB-SKILLS: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task, and read/apply `clean-code`, `design-patterns`, `ponytail`, and `karpathy-guidelines` on every task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build Sketchfy's runnable Dark Mode Windows workspace and shared Compose Multiplatform block editor: nested **Note** tree sidebar, block-level edit/render toggle with native Skia LaTeX (`huarangmeng/latex`), syntax-highlighted **Code Blocks**, **Image Blocks**, stable-ID `[[Note#Section]]` links + **Backlinks**, `Ctrl+K` search, right-click/`+`/`/` menus, and the `?` Shortcuts & Commands panel.
+**Goal:** Build Sketchify's runnable Dark Mode Windows workspace and shared Compose Multiplatform block editor: nested **Note** tree sidebar, block-level edit/render toggle with native Skia LaTeX (`huarangmeng/latex`), syntax-highlighted **Code Blocks**, **Image Blocks**, stable-ID `[[Note#Section]]` links + **Backlinks**, `Ctrl+K` search, right-click/`+`/`/` menus, and the `?` Shortcuts & Commands panel.
 
 **Architecture:** All UI components live in `:shared` (`commonMain`) using unidirectional state (`NoteEditorState` + pure `NoteEditorReducer` for TDD testability) so Plan 5's Android APK reuses the same editor and sidebar logic directly. Only desktop clipboard/file-picker hooks live in `:desktopApp`.
 
 **Tech Stack:** Compose Multiplatform 1.13.0, `io.github.huarangmeng:latex-renderer:1.9.1`, `NoteRepository` & `ImageAssetStore` (Plan 1), Kotlin Coroutines, `kotlin.test`.
 
-**Spec:** [2026-12-25-sketchfy-design.md](../specs/2026-12-25-sketchfy-design.md) · [GLOSSARY.md](../../../GLOSSARY.md)
+**Spec:** [2026-12-25-sketchify-design.md](../specs/2026-12-25-sketchify-design.md) · [GLOSSARY.md](../../../GLOSSARY.md)
 
 ## Global Constraints
 
-- **Catppuccin Mocha (Dark Mode only):** `Base` `#1e1e2e` (editor background), `Mantle` `#181825` (sidebar & ink paper), `Crust` `#11111b` (code block background), `Surface 0/1/2` `#313244`/`#45475a`/`#585b70` (elevated surfaces & borders), `Text` `#cdd6f4` (primary text), `Subtext 1/0` `#bac2de`/`#a6adc8` (secondary text), `Overlay 0` `#6c7086` (muted/placeholders), `Mauve` `#cba6f7` / `Lavender` `#b4befe` (brand/focus accent), `Blue` `#89b4fa` (links), `Red` `#f38ba8` (errors/trash), `Green` `#a6e3a1` (success), `Peach` `#fab387` / `Yellow` `#f9e2af` (warnings/code highlights). Define the full 26-color `CatppuccinMocha` palette object in `SketchfyTheme.kt`.
+- **Catppuccin Mocha (Dark Mode only):** `Base` `#1e1e2e` (editor background), `Mantle` `#181825` (sidebar & ink paper), `Crust` `#11111b` (code block background), `Surface 0/1/2` `#313244`/`#45475a`/`#585b70` (elevated surfaces & borders), `Text` `#cdd6f4` (primary text), `Subtext 1/0` `#bac2de`/`#a6adc8` (secondary text), `Overlay 0` `#6c7086` (muted/placeholders), `Mauve` `#cba6f7` / `Lavender` `#b4befe` (brand/focus accent), `Blue` `#89b4fa` (links), `Red` `#f38ba8` (errors/trash), `Green` `#a6e3a1` (success), `Peach` `#fab387` / `Yellow` `#f9e2af` (warnings/code highlights). Define the full 26-color `CatppuccinMocha` palette object in `SketchifyTheme.kt`.
 - **Block-level edit/render toggle:** Focused `text`/`heading` block uses native Compose `BasicTextField`; unfocused block renders styled typography, native Skia LaTeX, and clickable `[[Link]]` chips.
 - **Zero memorization required:** Every Markdown/slash action is also reachable via right-click context menu, `+` block margin button, `/` menu, and documented in the persistent `?` Shortcuts & Commands panel.
 - Canonical terms only (`Note`, `Block`, `Section`, `Code Block`, `Image Block`, `Ink Canvas`, `Link`, `Backlink`, `Trash`).
@@ -29,27 +29,27 @@
 
 ## File Structure
 
-- `shared/src/commonMain/kotlin/com/sketchfy/ui/theme/SketchfyTheme.kt` — Dark Mode color tokens & typography.
-- `shared/src/commonMain/kotlin/com/sketchfy/ui/tree/NoteTreeState.kt` — pure tree builder, expand/collapse state, reparent/trash/restore actions.
-- `shared/src/commonMain/kotlin/com/sketchfy/ui/tree/NoteTreeSidebar.kt` — collapsible nested **Note** tree sidebar + Graph / Trash / `?` / Sync buttons.
-- `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/BlockEditorReducer.kt` — pure state reducer for block insert/delete/reorder, `# ` heading conversion, ```` ```lang ```` code conversion, `/` slash & `[[Note#Section]]` autocomplete triggers and key handling.
-- `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/RenderedBlockView.kt` — unfocused block renderer using `InlineMarkupParser` + `huarangmeng/latex` (with safe error fallback) + clickable **Link** chips.
-- `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/CodeBlockView.kt` — lightweight keyword/string/comment syntax highlighter (`CodeSyntaxHighlighter.kt`) + language selector + monospace editor.
-- `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/ImageBlockView.kt` — image loader & caption editor (with `PlatformImagePicker` adapter).
-- `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/NoteEditorScreen.kt` — block list, block-level focus toggle, `+` insert button, right-click context menu, `[[` & `/` popups, collapsible **Backlinks** panel, and placeholder **Ink Canvas** slot (replaced by real engine in Plan 3).
-- `shared/src/commonMain/kotlin/com/sketchfy/ui/search/QuickSearchModal.kt` — `Ctrl+K` modal querying `NoteRepository.search` across **Notes** & **Sections**.
-- `shared/src/commonMain/kotlin/com/sketchfy/ui/help/ShortcutsHelpPanel.kt` — categorized `?` Shortcuts & Commands panel.
-- `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/SketchfyDesktopApp.kt` — main Windows entry point wiring `NoteRepository`, sidebar, editor, `Ctrl+K`, and desktop clipboard image paste.
+- `shared/src/commonMain/kotlin/com/sketchify/ui/theme/SketchifyTheme.kt` — Dark Mode color tokens & typography.
+- `shared/src/commonMain/kotlin/com/sketchify/ui/tree/NoteTreeState.kt` — pure tree builder, expand/collapse state, reparent/trash/restore actions.
+- `shared/src/commonMain/kotlin/com/sketchify/ui/tree/NoteTreeSidebar.kt` — collapsible nested **Note** tree sidebar + Graph / Trash / `?` / Sync buttons.
+- `shared/src/commonMain/kotlin/com/sketchify/ui/editor/BlockEditorReducer.kt` — pure state reducer for block insert/delete/reorder, `# ` heading conversion, ```` ```lang ```` code conversion, `/` slash & `[[Note#Section]]` autocomplete triggers and key handling.
+- `shared/src/commonMain/kotlin/com/sketchify/ui/editor/RenderedBlockView.kt` — unfocused block renderer using `InlineMarkupParser` + `huarangmeng/latex` (with safe error fallback) + clickable **Link** chips.
+- `shared/src/commonMain/kotlin/com/sketchify/ui/editor/CodeBlockView.kt` — lightweight keyword/string/comment syntax highlighter (`CodeSyntaxHighlighter.kt`) + language selector + monospace editor.
+- `shared/src/commonMain/kotlin/com/sketchify/ui/editor/ImageBlockView.kt` — image loader & caption editor (with `PlatformImagePicker` adapter).
+- `shared/src/commonMain/kotlin/com/sketchify/ui/editor/NoteEditorScreen.kt` — block list, block-level focus toggle, `+` insert button, right-click context menu, `[[` & `/` popups, collapsible **Backlinks** panel, and placeholder **Ink Canvas** slot (replaced by real engine in Plan 3).
+- `shared/src/commonMain/kotlin/com/sketchify/ui/search/QuickSearchModal.kt` — `Ctrl+K` modal querying `NoteRepository.search` across **Notes** & **Sections**.
+- `shared/src/commonMain/kotlin/com/sketchify/ui/help/ShortcutsHelpPanel.kt` — categorized `?` Shortcuts & Commands panel.
+- `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/SketchifyDesktopApp.kt` — main Windows entry point wiring `NoteRepository`, sidebar, editor, `Ctrl+K`, and desktop clipboard image paste.
 
 ---
 
 ### Task 1: Dark Theme & Nested Note Tree State + Sidebar
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/theme/SketchfyTheme.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/tree/NoteTreeState.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/tree/NoteTreeSidebar.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ui/tree/NoteTreeStateTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/theme/SketchifyTheme.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/tree/NoteTreeState.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/tree/NoteTreeSidebar.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ui/tree/NoteTreeStateTest.kt`
 
 **Interfaces:**
 - Consumes: `NoteRepository`, `Note`, `NoteId` (Plan 1).
@@ -70,7 +70,7 @@ Assert:
 Run: `.\gradlew.bat :shared:jvmTest --tests "*NoteTreeStateTest"`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `SketchfyTheme.kt`, `NoteTreeState.kt`, and `NoteTreeSidebar.kt`**
+- [ ] **Step 3: Implement `SketchifyTheme.kt`, `NoteTreeState.kt`, and `NoteTreeSidebar.kt`**
 
 Dark-mode-only `MaterialTheme` tokens + collapsible sidebar with nested indentation, hover `+` child-note button, reparent/trash context menu, and footer buttons (`Graph`, `Trash`, `? Shortcuts`, `Sync`).
 
@@ -82,7 +82,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/ui/theme/ shared/src/commonMain/kotlin/com/sketchfy/ui/tree/ shared/src/commonTest/kotlin/com/sketchfy/ui/tree/
+git add shared/src/commonMain/kotlin/com/sketchify/ui/theme/ shared/src/commonMain/kotlin/com/sketchify/ui/tree/ shared/src/commonTest/kotlin/com/sketchify/ui/tree/
 git commit -m "feat: add dark theme and nested Note tree state with cycle-safe reparenting"
 ```
 
@@ -91,8 +91,8 @@ git commit -m "feat: add dark theme and nested Note tree state with cycle-safe r
 ### Task 2: Pure Block Editor Reducer, Markdown Shortcuts & `[[` / `/` Autocomplete
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/BlockEditorReducer.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ui/editor/BlockEditorReducerTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/editor/BlockEditorReducer.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ui/editor/BlockEditorReducerTest.kt`
 
 **Interfaces:**
 - Consumes: `Note`, `Block`, `BlockId`, `NoteId`, `CanvasId`, `NoteRepository.resolveLinkLabel`.
@@ -127,7 +127,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/ui/editor/BlockEditorReducer.kt shared/src/commonTest/kotlin/com/sketchfy/ui/editor/
+git add shared/src/commonMain/kotlin/com/sketchify/ui/editor/BlockEditorReducer.kt shared/src/commonTest/kotlin/com/sketchify/ui/editor/
 git commit -m "feat: add pure BlockEditorReducer with Markdown shortcuts and link/slash autocomplete"
 ```
 
@@ -136,10 +136,10 @@ git commit -m "feat: add pure BlockEditorReducer with Markdown shortcuts and lin
 ### Task 3: Rendered Block View (Native Skia LaTeX + Clickable Stable-ID Links) & Syntax-Highlighted Code Blocks
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/RenderedBlockView.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/CodeSyntaxHighlighter.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/CodeBlockView.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ui/editor/LaTeXSafetyAndHighlighterTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/editor/RenderedBlockView.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/editor/CodeSyntaxHighlighter.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/editor/CodeBlockView.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ui/editor/LaTeXSafetyAndHighlighterTest.kt`
 
 **Interfaces:**
 - Consumes: `InlineMarkupParser`, `RichInlineRun`, `NoteRepository.resolveLinkLabel`, `io.github.huarangmeng:latex-renderer`.
@@ -172,7 +172,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/ui/editor/ shared/src/commonTest/kotlin/com/sketchfy/ui/editor/
+git add shared/src/commonMain/kotlin/com/sketchify/ui/editor/ shared/src/commonTest/kotlin/com/sketchify/ui/editor/
 git commit -m "feat: add Skia LaTeX rendered block view and syntax-highlighted code blocks"
 ```
 
@@ -181,10 +181,10 @@ git commit -m "feat: add Skia LaTeX rendered block view and syntax-highlighted c
 ### Task 4: Image Blocks, Clipboard Paste Validation & Right-Click / `+` Insert Menus
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/ImageImportService.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/ImageBlockView.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/editor/NoteEditorScreen.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ui/editor/ImageImportServiceTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/editor/ImageImportService.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/editor/ImageBlockView.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/editor/NoteEditorScreen.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ui/editor/ImageImportServiceTest.kt`
 
 **Interfaces:**
 - Consumes: `ImageAssetStore` (Plan 1), `BlockEditorReducer`, `RenderedBlockView`, `CodeBlockView`.
@@ -215,7 +215,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/ui/editor/ shared/src/commonTest/kotlin/com/sketchfy/ui/editor/
+git add shared/src/commonMain/kotlin/com/sketchify/ui/editor/ shared/src/commonTest/kotlin/com/sketchify/ui/editor/
 git commit -m "feat: add NoteEditorScreen with Image Blocks, right-click menus, and Backlinks"
 ```
 
@@ -224,10 +224,10 @@ git commit -m "feat: add NoteEditorScreen with Image Blocks, right-click menus, 
 ### Task 5: `Ctrl+K` Quick Search Modal, Trash View & `?` Shortcuts Panel
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/search/QuickSearchModal.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/trash/TrashScreen.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ui/help/ShortcutsHelpPanel.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ui/help/ShortcutsCatalogTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/search/QuickSearchModal.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/trash/TrashScreen.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ui/help/ShortcutsHelpPanel.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ui/help/ShortcutsCatalogTest.kt`
 
 **Interfaces:**
 - Consumes: `NoteRepository.search`, `NoteRepository.listTrashedNotes`, `restoreSubtree`, `purgeNote`.
@@ -257,24 +257,24 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/ui/search/ shared/src/commonMain/kotlin/com/sketchfy/ui/trash/ shared/src/commonMain/kotlin/com/sketchfy/ui/help/ shared/src/commonTest/kotlin/com/sketchfy/ui/help/
+git add shared/src/commonMain/kotlin/com/sketchify/ui/search/ shared/src/commonMain/kotlin/com/sketchify/ui/trash/ shared/src/commonMain/kotlin/com/sketchify/ui/help/ shared/src/commonTest/kotlin/com/sketchify/ui/help/
 git commit -m "feat: add Ctrl+K quick search, Trash view, and Shortcuts & Commands panel"
 ```
 
 ---
 
-### Task 6: Runnable Windows Desktop Shell (`SketchfyDesktopApp`)
+### Task 6: Runnable Windows Desktop Shell (`SketchifyDesktopApp`)
 
 **Files:**
-- Create: `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/SketchfyDesktopApp.kt`
-- Create: `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/DesktopClipboard.kt`
-- Modify: `desktopApp/build.gradle.kts` (set mainClass to `com.sketchfy.desktop.SketchfyDesktopAppKt`)
+- Create: `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/SketchifyDesktopApp.kt`
+- Create: `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/DesktopClipboard.kt`
+- Modify: `desktopApp/build.gradle.kts` (set mainClass to `com.sketchify.desktop.SketchifyDesktopAppKt`)
 
 **Interfaces:**
 - Consumes: `DesktopDriverFactory`, `NoteRepository`, `LocalFileStores`, `NoteTreeSidebar`, `NoteEditorScreen`, `QuickSearchModal`, `TrashScreen`, `ShortcutsHelpPanel`.
-- Produces: Complete runnable Windows app (`.\gradlew.bat :desktopApp:run`) with persisted local SQLite vault in `%LOCALAPPDATA%\Sketchfy\`.
+- Produces: Complete runnable Windows app (`.\gradlew.bat :desktopApp:run`) with persisted local SQLite vault in `%LOCALAPPDATA%\Sketchify\`.
 
-- [ ] **Step 1: Implement `DesktopClipboard.kt` and `SketchfyDesktopApp.kt`**
+- [ ] **Step 1: Implement `DesktopClipboard.kt` and `SketchifyDesktopApp.kt`**
 
 Wire `Ctrl+K` global shortcut, `Ctrl+V` clipboard PNG/BufferedImage paste into `ImageImportService`, sidebar collapse toggle, `NoteEditorScreen` with placeholder Ink Canvas card, Trash view, and `?` Shortcuts panel.
 
@@ -292,5 +292,5 @@ Verify: create nested notes, type headings/LaTeX/code/links, right-click insert 
 
 ```powershell
 git add desktopApp/
-git commit -m "feat: wire runnable Windows desktop shell for Sketchfy"
+git commit -m "feat: wire runnable Windows desktop shell for Sketchify"
 ```

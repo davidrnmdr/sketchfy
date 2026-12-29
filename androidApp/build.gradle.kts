@@ -21,7 +21,7 @@ fun computeOAuthScheme(clientId: String): String {
             return "com.googleusercontent.apps.$prefix"
         }
     }
-    return "com.sketchfy.android"
+    return "com.sketchify.android"
 }
 
 fun escapeBuildConfigString(value: String): String =
@@ -33,14 +33,14 @@ if (!hasAndroidSdk) {
     apply(plugin = "com.android.application")
     apply(plugin = "org.jetbrains.kotlin.plugin.compose")
 
-    val configuredClientId = (findProperty("sketchfyAndroidClientId") as? String)
+    val configuredClientId = (findProperty("sketchifyAndroidClientId") as? String)
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
-        ?: localProps.getProperty("sketchfy.androidClientId")?.trim().orEmpty()
+        ?: localProps.getProperty("sketchify.androidClientId")?.trim().orEmpty()
     val oauthScheme = computeOAuthScheme(configuredClientId)
 
     extensions.configure<ApplicationExtension>("android") {
-        namespace = "com.sketchfy.android"
+        namespace = "com.sketchify.android"
         compileSdk {
             version = release(37) {
                 minorApiLevel = 1
@@ -48,13 +48,13 @@ if (!hasAndroidSdk) {
         }
 
         defaultConfig {
-            applicationId = "com.sketchfy.android"
+            applicationId = "com.sketchify.android"
             minSdk = 26
             targetSdk = 34
             versionCode = 1
-            versionName = "1.0.0"
+            versionName = "0.1.0-snapshot"
 
-            manifestPlaceholders["sketchfyOAuthScheme"] = oauthScheme
+            manifestPlaceholders["sketchifyOAuthScheme"] = oauthScheme
             buildConfigField(
                 "String",
                 "DEFAULT_ANDROID_OAUTH_CLIENT_ID",

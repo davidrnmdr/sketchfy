@@ -1,6 +1,6 @@
 # Serverless sync via Google Drive API
 
-Sketchfy stores all data locally first (SQLite cache on Windows and Android) and syncs directly with the user's personal Google Drive via Google Drive REST API v3 over OAuth, with no custom backend server. **Note** structure/text/code blocks, each **Ink Canvas**, and each **Image Block** are synced as separate files so Android text edits and Windows handwriting edits rarely collide, using Drive's `changes.list` endpoint for incremental pulls.
+Sketchify stores all data locally first (SQLite cache on Windows and Android) and syncs directly with the user's personal Google Drive via Google Drive REST API v3 over OAuth, with no custom backend server. **Note** structure/text/code blocks, each **Ink Canvas**, and each **Image Block** are synced as separate files so Android text edits and Windows handwriting edits rarely collide, using Drive's `changes.list` endpoint for incremental pulls.
 
 ## Considered Options
 

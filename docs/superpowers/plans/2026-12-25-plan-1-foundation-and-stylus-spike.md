@@ -1,4 +1,4 @@
-# Sketchfy Plan 1: Foundation, Domain Core, SQLite & Windows Stylus Spike
+# Sketchify Plan 1: Foundation, Domain Core, SQLite & Windows Stylus Spike
 
 > **For agentic workers:** REQUIRED SUB-SKILLS: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task, and read/apply `clean-code`, `design-patterns`, `ponytail`, and `karpathy-guidelines` on every task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -8,7 +8,7 @@
 
 **Tech Stack:** Kotlin 2.5.0, Compose Multiplatform 1.13.0, Gradle 9.7 (JDK 25 desktop / JVM 21 target bytecode), SQLDelight 2.4.1, `kotlinx.serialization`, Java 25 FFM (`java.lang.foreign`), JUnit 5 / `kotlin.test`.
 
-**Spec:** [2026-12-25-sketchfy-design.md](../specs/2026-12-25-sketchfy-design.md) · [GLOSSARY.md](../../../GLOSSARY.md) · [ADR-0001](../../adr/0001-unified-block-note-model.md) · [ADR-0004](../../adr/0004-compose-multiplatform-with-win32-stylus-bridge.md)
+**Spec:** [2026-12-25-sketchify-design.md](../specs/2026-12-25-sketchify-design.md) · [GLOSSARY.md](../../../GLOSSARY.md) · [ADR-0001](../../adr/0001-unified-block-note-model.md) · [ADR-0004](../../adr/0004-compose-multiplatform-with-win32-stylus-bridge.md)
 
 ## Global Constraints
 
@@ -33,16 +33,16 @@
 
 - `.gitignore` — ignore `.gradle/`, `build/`, `.idea/`, `local.properties`, `*.keystore`.
 - `gradle/libs.versions.toml`, `settings.gradle.kts`, `build.gradle.kts`, `gradle.properties` — Gradle 9.7 KMP build with `:shared`, `:desktopApp`, `:androidApp`.
-- `shared/src/commonMain/kotlin/com/sketchfy/domain/model/Ids.kt` — inline UUID value classes (`NoteId`, `BlockId`, `CanvasId`, `ImageId`, `StrokeId`).
-- `shared/src/commonMain/kotlin/com/sketchfy/domain/model/NoteModels.kt` — `Note`, `Block` sealed hierarchy (`HeadingBlock`, `TextBlock`, `CodeBlock`, `ImageBlock`, `InkCanvasBlock`), `RichInlineRun` (`PlainText`, `InlineMath`, `DisplayMath`, `NoteLink`), `PaperBackground`.
-- `shared/src/commonMain/kotlin/com/sketchfy/domain/model/InkModels.kt` — `InkCanvasData`, `Stroke`, `StrokeTool`, `StrokePoint`, `StylusSample`, `StylusAction`.
-- `shared/src/commonMain/kotlin/com/sketchfy/domain/markdown/InlineMarkupParser.kt` — deterministic parser/serializer between raw block text (`$...$`, `$$...$$`, `[[noteId|label]]`, `[[noteId#sectionId|label]]`, `**bold**`, `*italic*`, `` `code` ``) and `List<RichInlineRun>`.
-- `shared/src/commonMain/sqldelight/com/sketchfy/db/Sketchfy.sq` — `notes`, `note_links`, `notes_fts` (`FTS5`), `sync_dirty`, `sync_state` tables & queries.
-- `shared/src/commonMain/kotlin/com/sketchfy/data/NoteRepository.kt` — CRUD, nesting with cycle guard, soft-delete/restore **Trash**, `FTS5` search across **Notes** & **Sections**, **Backlinks** query, dirty-queue recording.
-- `shared/src/commonMain/kotlin/com/sketchfy/data/InkCanvasStore.kt` — local file-backed read/write for `ink/<canvasId>.json` + `ImageAssetStore.kt` for `images/<imageId>.<ext>`.
-- `shared/src/commonMain/kotlin/com/sketchfy/ink/input/StylusInputSource.kt` — platform-agnostic `StylusInputSource` interface + `WinPointerPacketDecoder` pure decoder (chronological ordering + pressure normalization).
-- `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/stylus/Win32PointerBridge.kt` — Java 25 FFM bridge (`SetWindowSubclass`, `DefSubclassProc`, `GetPointerPenInfoHistory`) binding Compose Desktop `HWND` to `StylusInputSource`.
-- `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/spike/StylusSpikeApp.kt` — runnable dark-paper stylus test window displaying live PPS counter, raw pressure readout, barrel/eraser badge, and 0%-smoothed pressure-variable Skia strokes.
+- `shared/src/commonMain/kotlin/com/sketchify/domain/model/Ids.kt` — inline UUID value classes (`NoteId`, `BlockId`, `CanvasId`, `ImageId`, `StrokeId`).
+- `shared/src/commonMain/kotlin/com/sketchify/domain/model/NoteModels.kt` — `Note`, `Block` sealed hierarchy (`HeadingBlock`, `TextBlock`, `CodeBlock`, `ImageBlock`, `InkCanvasBlock`), `RichInlineRun` (`PlainText`, `InlineMath`, `DisplayMath`, `NoteLink`), `PaperBackground`.
+- `shared/src/commonMain/kotlin/com/sketchify/domain/model/InkModels.kt` — `InkCanvasData`, `Stroke`, `StrokeTool`, `StrokePoint`, `StylusSample`, `StylusAction`.
+- `shared/src/commonMain/kotlin/com/sketchify/domain/markdown/InlineMarkupParser.kt` — deterministic parser/serializer between raw block text (`$...$`, `$$...$$`, `[[noteId|label]]`, `[[noteId#sectionId|label]]`, `**bold**`, `*italic*`, `` `code` ``) and `List<RichInlineRun>`.
+- `shared/src/commonMain/sqldelight/com/sketchify/db/Sketchify.sq` — `notes`, `note_links`, `notes_fts` (`FTS5`), `sync_dirty`, `sync_state` tables & queries.
+- `shared/src/commonMain/kotlin/com/sketchify/data/NoteRepository.kt` — CRUD, nesting with cycle guard, soft-delete/restore **Trash**, `FTS5` search across **Notes** & **Sections**, **Backlinks** query, dirty-queue recording.
+- `shared/src/commonMain/kotlin/com/sketchify/data/InkCanvasStore.kt` — local file-backed read/write for `ink/<canvasId>.json` + `ImageAssetStore.kt` for `images/<imageId>.<ext>`.
+- `shared/src/commonMain/kotlin/com/sketchify/ink/input/StylusInputSource.kt` — platform-agnostic `StylusInputSource` interface + `WinPointerPacketDecoder` pure decoder (chronological ordering + pressure normalization).
+- `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/stylus/Win32PointerBridge.kt` — Java 25 FFM bridge (`SetWindowSubclass`, `DefSubclassProc`, `GetPointerPenInfoHistory`) binding Compose Desktop `HWND` to `StylusInputSource`.
+- `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/spike/StylusSpikeApp.kt` — runnable dark-paper stylus test window displaying live PPS counter, raw pressure readout, barrel/eraser badge, and 0%-smoothed pressure-variable Skia strokes.
 
 ---
 
@@ -50,10 +50,10 @@
 
 **Files:**
 - Create: `.gitignore`, `settings.gradle.kts`, `build.gradle.kts`, `gradle.properties`, `gradle/libs.versions.toml`, `shared/build.gradle.kts`, `desktopApp/build.gradle.kts`, `androidApp/build.gradle.kts`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/domain/model/Ids.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/domain/model/NoteModels.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/domain/model/InkModels.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/domain/model/NoteModelsSerializationTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/domain/model/Ids.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/domain/model/NoteModels.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/domain/model/InkModels.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/domain/model/NoteModelsSerializationTest.kt`
 
 **Interfaces:**
 - Produces:
@@ -83,7 +83,7 @@ fun roundTripsNoteWithAllBlockTypesAndInkCanvas() {
         ),
         createdAtEpochMs = 100L, updatedAtEpochMs = 100L, deletedAtEpochMs = null,
     )
-    val decoded = SketchfyJson.decodeFromString<Note>(SketchfyJson.encodeToString(note))
+    val decoded = SketchifyJson.decodeFromString<Note>(SketchifyJson.encodeToString(note))
     assertEquals(note, decoded)
 }
 ```
@@ -91,11 +91,11 @@ fun roundTripsNoteWithAllBlockTypesAndInkCanvas() {
 - [ ] **Step 2: Run test to verify it fails**
 
 Run: `.\gradlew.bat :shared:jvmTest --tests "*NoteModelsSerializationTest"`
-Expected: FAIL (unresolved symbols `Note`, `Block`, `SketchfyJson`).
+Expected: FAIL (unresolved symbols `Note`, `Block`, `SketchifyJson`).
 
 - [ ] **Step 3: Implement `Ids.kt`, `NoteModels.kt`, and `InkModels.kt`**
 
-Implement the value classes, `@Serializable` `Note`/`Block` models (`SketchfyJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }`), `PaperBackground` (`BLANK`, `RULED`, `GRID`, `DOT`), `StrokeTool` (`PEN`, `HIGHLIGHTER`), `InkCanvasData`, `Stroke`, `StrokePoint`, and `StylusSample(xPx, yPx, pressure, isBarrelPressed, isEraserTip, action, timestampUs)`.
+Implement the value classes, `@Serializable` `Note`/`Block` models (`SketchifyJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }`), `PaperBackground` (`BLANK`, `RULED`, `GRID`, `DOT`), `StrokeTool` (`PEN`, `HIGHLIGHTER`), `InkCanvasData`, `Stroke`, `StrokePoint`, and `StylusSample(xPx, yPx, pressure, isBarrelPressed, isEraserTip, action, timestampUs)`.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -106,7 +106,7 @@ Expected: PASS.
 
 ```powershell
 git add .gitignore settings.gradle.kts build.gradle.kts gradle.properties gradle/ shared/ desktopApp/ androidApp/
-git commit -m "feat: scaffold KMP workspace and core Sketchfy domain models"
+git commit -m "feat: scaffold KMP workspace and core Sketchify domain models"
 ```
 
 ---
@@ -114,8 +114,8 @@ git commit -m "feat: scaffold KMP workspace and core Sketchfy domain models"
 ### Task 2: Inline Markup Parser (`$...$`, `$$...$$`, `[[Note#Section]]`, Inline Formatting)
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/domain/markdown/InlineMarkupParser.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/domain/markdown/InlineMarkupParserTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/domain/markdown/InlineMarkupParser.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/domain/markdown/InlineMarkupParserTest.kt`
 
 **Interfaces:**
 - Consumes: `NoteId`, `BlockId` from Task 1.
@@ -148,7 +148,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/domain/markdown/ shared/src/commonTest/kotlin/com/sketchfy/domain/markdown/
+git add shared/src/commonMain/kotlin/com/sketchify/domain/markdown/ shared/src/commonTest/kotlin/com/sketchify/domain/markdown/
 git commit -m "feat: add single-pass inline markup parser for LaTeX and stable-ID links"
 ```
 
@@ -157,16 +157,16 @@ git commit -m "feat: add single-pass inline markup parser for LaTeX and stable-I
 ### Task 3: SQLite (`SQLDelight`) Schema, `NoteRepository`, `FTS5` Search, Trash & Backlinks
 
 **Files:**
-- Create: `shared/src/commonMain/sqldelight/com/sketchfy/db/Sketchfy.sq`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/data/NoteRepository.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/data/LocalFileStores.kt` (`InkCanvasStore`, `ImageAssetStore`)
-- Create: `shared/src/jvmMain/kotlin/com/sketchfy/data/DesktopDriverFactory.kt`
-- Test: `shared/src/jvmTest/kotlin/com/sketchfy/data/NoteRepositoryTest.kt`
+- Create: `shared/src/commonMain/sqldelight/com/sketchify/db/Sketchify.sq`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/data/NoteRepository.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/data/LocalFileStores.kt` (`InkCanvasStore`, `ImageAssetStore`)
+- Create: `shared/src/jvmMain/kotlin/com/sketchify/data/DesktopDriverFactory.kt`
+- Test: `shared/src/jvmTest/kotlin/com/sketchify/data/NoteRepositoryTest.kt`
 
 **Interfaces:**
 - Consumes: `Note`, `Block`, `NoteId`, `BlockId`, `CanvasId`, `ImageId`, `InkCanvasData`, `InlineMarkupParser`.
 - Produces:
-  - `class NoteRepository(private val db: SketchfyDatabase, private val clock: () -> Long)`
+  - `class NoteRepository(private val db: SketchifyDatabase, private val clock: () -> Long)`
     - `fun saveNote(note: Note, markDirty: Boolean = true)`
     - `fun getNote(id: NoteId): Note?`
     - `fun listActiveNotes(): List<Note>` / `fun listTrashedNotes(): List<Note>`
@@ -193,7 +193,7 @@ Using an in-memory `JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)`, assert:
 Run: `.\gradlew.bat :shared:jvmTest --tests "*NoteRepositoryTest"`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `Sketchfy.sq`, `NoteRepository.kt`, `LocalFileStores.kt`, `DesktopDriverFactory.kt`**
+- [ ] **Step 3: Implement `Sketchify.sq`, `NoteRepository.kt`, `LocalFileStores.kt`, `DesktopDriverFactory.kt`**
 
 Schema includes `notes`, `note_links(source_note_id, target_note_id, target_section_id, snippet)`, `notes_fts` virtual `FTS5` table, `sync_dirty(entity_type, entity_id, updated_at)`, and `sync_state(key, value)`. Sanitize `FTS5` queries by stripping/quoting special operators and matching prefix tokens safely. `LocalFileStores` writes atomic temp-file + rename under `<vaultDir>/ink/<canvasId>.json` and `<vaultDir>/images/<imageId>.<ext>`.
 
@@ -214,10 +214,10 @@ git commit -m "feat: add SQLDelight schema, NoteRepository with FTS5 search, Tra
 ### Task 4: Win32 `WM_POINTER` Stylus Packet Decoder & Java 25 FFM Bridge
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ink/input/StylusInputSource.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ink/input/WinPointerPacketDecoder.kt`
-- Create: `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/stylus/Win32PointerBridge.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ink/input/WinPointerPacketDecoderTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ink/input/StylusInputSource.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ink/input/WinPointerPacketDecoder.kt`
+- Create: `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/stylus/Win32PointerBridge.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ink/input/WinPointerPacketDecoderTest.kt`
 
 **Interfaces:**
 - Consumes: `StylusSample`, `StylusAction` from Task 1.
@@ -263,7 +263,7 @@ git commit -m "feat: add Win32 WM_POINTER Java 25 FFM stylus bridge and packet d
 ### Task 5: Runnable Milestone 0 Dark-Paper Stylus Spike Window (Zinnia MT100 Verification)
 
 **Files:**
-- Create: `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/spike/StylusSpikeApp.kt`
+- Create: `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/spike/StylusSpikeApp.kt`
 - Modify: `desktopApp/build.gradle.kts` (add `runStylusSpike` Gradle task)
 
 **Interfaces:**

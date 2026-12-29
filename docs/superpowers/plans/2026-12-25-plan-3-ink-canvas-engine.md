@@ -1,14 +1,14 @@
-# Sketchfy Plan 3: Dark-Paper Xournal++-Grade Ink Canvas Engine
+# Sketchify Plan 3: Dark-Paper Xournal++-Grade Ink Canvas Engine
 
 > **For agentic workers:** REQUIRED SUB-SKILLS: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task, and read/apply `clean-code`, `design-patterns`, `ponytail`, and `karpathy-guidelines` on every task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Implement Sketchfy's complete dark-paper **Ink Canvas** engine (Pen with 0% raw smoothing + optional smoothing slider, dark-paper Highlighter, Stroke & Precision/Area Erasers, Lasso select/move/delete, Vertical Space tool, per-canvas Undo/Redo, offscreen Skia band tile cache, inline fit-to-width + Focus/Expand zoom & pan mode) and plug it into `NoteEditorScreen`.
+**Goal:** Implement Sketchify's complete dark-paper **Ink Canvas** engine (Pen with 0% raw smoothing + optional smoothing slider, dark-paper Highlighter, Stroke & Precision/Area Erasers, Lasso select/move/delete, Vertical Space tool, per-canvas Undo/Redo, offscreen Skia band tile cache, inline fit-to-width + Focus/Expand zoom & pan mode) and plug it into `NoteEditorScreen`.
 
 **Architecture:** All stroke geometry, hit-testing, area splitting, lasso selection, vertical-space shifting, and `InkCommand` undo/redo live as pure, deterministic Kotlin in `:shared` (`commonMain`) with zero Skia/UI dependencies so every geometric edge case is unit-tested. Rendering uses a shared Skia/Compose `InkCanvasRenderer` (offscreen vertical band cache + immediate active stroke) used identically on Windows (interactive) and Android (read-only viewer in Plan 5).
 
 **Tech Stack:** Kotlin Multiplatform, Compose Multiplatform Skia `Canvas` / `ImageBitmap`, `StylusInputSource` (Plan 1), `InkCanvasStore` (Plan 1), `NoteEditorScreen` (Plan 2), `kotlin.test`.
 
-**Spec:** [2026-12-25-sketchfy-design.md](../specs/2026-12-25-sketchfy-design.md) · [GLOSSARY.md](../../../GLOSSARY.md)
+**Spec:** [2026-12-25-sketchify-design.md](../specs/2026-12-25-sketchify-design.md) · [GLOSSARY.md](../../../GLOSSARY.md)
 
 ## Global Constraints
 
@@ -30,21 +30,21 @@
 
 ## File Structure
 
-- `shared/src/commonMain/kotlin/com/sketchfy/ink/geometry/StrokeGeometry.kt` — point-to-segment distance, bounding boxes, pressure-mapped stroke width, optional exponential/moving-average smoother (no-op at `0f`), point-in-polygon ray cast, stroke splitting for Precision Eraser.
-- `shared/src/commonMain/kotlin/com/sketchfy/ink/command/InkCommand.kt` — `InkCommand` sealed hierarchy (`AddStroke`, `RemoveStrokes`, `ReplaceStroke`, `MoveStrokes`, `ShiftVerticalSpace`, `ChangeBackground`) + `InkHistoryStack` (undo/redo).
-- `shared/src/commonMain/kotlin/com/sketchfy/ink/tools/InkTool.kt` — `InkTool` Strategy interface + `PenTool`, `HighlighterTool`, `StrokeEraserTool`, `AreaEraserTool`, `LassoTool`, `VerticalSpaceTool` + `InkEngine` orchestrating active tool, barrel-button override, auto-vertical growth, and dirty persistence trigger.
-- `shared/src/commonMain/kotlin/com/sketchfy/ink/render/InkCanvasRenderer.kt` — dark-paper background painter (blank/ruled/grid/dot), vertical band tile cache (`BAND_HEIGHT = 512f`), two-pass rendering (Highlighter pass -> Pen pass), active stroke + lasso/divider overlay.
-- `shared/src/commonMain/kotlin/com/sketchfy/ink/ui/InkCanvasComposable.kt` — inline fit-to-width **Ink Canvas** widget with compact floating toolbar (tool picker, color/width presets, smoothing slider, paper selector, Undo/Redo, `+ Add space`, `Expand / Focus`).
-- `shared/src/commonMain/kotlin/com/sketchfy/ink/ui/InkFocusOverlay.kt` — full-pane Focus/Expand view with unrestricted wheel/pinch zoom & pan (and read-only mode flag for Android in Plan 5).
-- `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/SketchfyDesktopApp.kt` — wire `Win32PointerBridge` coordinates to the active inline or focused **Ink Canvas**.
+- `shared/src/commonMain/kotlin/com/sketchify/ink/geometry/StrokeGeometry.kt` — point-to-segment distance, bounding boxes, pressure-mapped stroke width, optional exponential/moving-average smoother (no-op at `0f`), point-in-polygon ray cast, stroke splitting for Precision Eraser.
+- `shared/src/commonMain/kotlin/com/sketchify/ink/command/InkCommand.kt` — `InkCommand` sealed hierarchy (`AddStroke`, `RemoveStrokes`, `ReplaceStroke`, `MoveStrokes`, `ShiftVerticalSpace`, `ChangeBackground`) + `InkHistoryStack` (undo/redo).
+- `shared/src/commonMain/kotlin/com/sketchify/ink/tools/InkTool.kt` — `InkTool` Strategy interface + `PenTool`, `HighlighterTool`, `StrokeEraserTool`, `AreaEraserTool`, `LassoTool`, `VerticalSpaceTool` + `InkEngine` orchestrating active tool, barrel-button override, auto-vertical growth, and dirty persistence trigger.
+- `shared/src/commonMain/kotlin/com/sketchify/ink/render/InkCanvasRenderer.kt` — dark-paper background painter (blank/ruled/grid/dot), vertical band tile cache (`BAND_HEIGHT = 512f`), two-pass rendering (Highlighter pass -> Pen pass), active stroke + lasso/divider overlay.
+- `shared/src/commonMain/kotlin/com/sketchify/ink/ui/InkCanvasComposable.kt` — inline fit-to-width **Ink Canvas** widget with compact floating toolbar (tool picker, color/width presets, smoothing slider, paper selector, Undo/Redo, `+ Add space`, `Expand / Focus`).
+- `shared/src/commonMain/kotlin/com/sketchify/ink/ui/InkFocusOverlay.kt` — full-pane Focus/Expand view with unrestricted wheel/pinch zoom & pan (and read-only mode flag for Android in Plan 5).
+- `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/SketchifyDesktopApp.kt` — wire `Win32PointerBridge` coordinates to the active inline or focused **Ink Canvas**.
 
 ---
 
 ### Task 1: Stroke Geometry, Optional Smoother & Variable-Width Ribbon Math
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ink/geometry/StrokeGeometry.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ink/geometry/StrokeGeometryTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ink/geometry/StrokeGeometry.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ink/geometry/StrokeGeometryTest.kt`
 
 **Interfaces:**
 - Consumes: `Stroke`, `StrokePoint` (Plan 1).
@@ -82,7 +82,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/ink/geometry/ shared/src/commonTest/kotlin/com/sketchfy/ink/geometry/
+git add shared/src/commonMain/kotlin/com/sketchify/ink/geometry/ shared/src/commonTest/kotlin/com/sketchify/ink/geometry/
 git commit -m "feat: add stroke geometry, 0%-default smoother, and hit-test utilities"
 ```
 
@@ -91,8 +91,8 @@ git commit -m "feat: add stroke geometry, 0%-default smoother, and hit-test util
 ### Task 2: Erasers (Stroke + Precision/Area Split) Tests & Verification
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ink/tools/EraserOperations.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ink/tools/EraserOperationsTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ink/tools/EraserOperations.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ink/tools/EraserOperationsTest.kt`
 
 **Interfaces:**
 - Consumes: `StrokeGeometry`, `Stroke`, `StrokeId`.
@@ -123,7 +123,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/ink/tools/EraserOperations.kt shared/src/commonTest/kotlin/com/sketchfy/ink/tools/
+git add shared/src/commonMain/kotlin/com/sketchify/ink/tools/EraserOperations.kt shared/src/commonTest/kotlin/com/sketchify/ink/tools/
 git commit -m "feat: add Stroke Eraser and Precision Area Eraser stroke-splitting operations"
 ```
 
@@ -132,8 +132,8 @@ git commit -m "feat: add Stroke Eraser and Precision Area Eraser stroke-splittin
 ### Task 3: Lasso Selection & Vertical Space Operations
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ink/tools/CanvasTransformOperations.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ink/tools/CanvasTransformOperationsTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ink/tools/CanvasTransformOperations.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ink/tools/CanvasTransformOperationsTest.kt`
 
 **Interfaces:**
 - Consumes: `StrokeGeometry`, `InkCanvasData`, `Stroke`, `StrokeId`.
@@ -166,7 +166,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/ink/tools/CanvasTransformOperations.kt shared/src/commonTest/kotlin/com/sketchfy/ink/tools/
+git add shared/src/commonMain/kotlin/com/sketchify/ink/tools/CanvasTransformOperations.kt shared/src/commonTest/kotlin/com/sketchify/ink/tools/
 git commit -m "feat: add Lasso selection and clamped Vertical Space shift operations"
 ```
 
@@ -175,10 +175,10 @@ git commit -m "feat: add Lasso selection and clamped Vertical Space shift operat
 ### Task 4: `InkCommand` Undo/Redo Stack & `InkEngine` (Tools, Barrel Button, Auto-Growth)
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ink/command/InkCommand.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ink/tools/InkTool.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ink/InkEngine.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ink/InkEngineTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ink/command/InkCommand.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ink/tools/InkTool.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ink/InkEngine.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ink/InkEngineTest.kt`
 
 **Interfaces:**
 - Consumes: `InkCanvasData`, `StylusSample`, `EraserOperations`, `CanvasTransformOperations`.
@@ -216,7 +216,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/ink/command/ shared/src/commonMain/kotlin/com/sketchfy/ink/tools/ shared/src/commonMain/kotlin/com/sketchfy/ink/InkEngine.kt shared/src/commonTest/kotlin/com/sketchfy/ink/
+git add shared/src/commonMain/kotlin/com/sketchify/ink/command/ shared/src/commonMain/kotlin/com/sketchify/ink/tools/ shared/src/commonMain/kotlin/com/sketchify/ink/InkEngine.kt shared/src/commonTest/kotlin/com/sketchify/ink/
 git commit -m "feat: add InkEngine with tool strategies, Undo/Redo commands, and auto vertical growth"
 ```
 
@@ -225,8 +225,8 @@ git commit -m "feat: add InkEngine with tool strategies, Undo/Redo commands, and
 ### Task 5: Skia Dark-Paper Renderer & Offscreen Vertical Band Tile Cache
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ink/render/InkCanvasRenderer.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ink/render/InkRenderOrderTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ink/render/InkCanvasRenderer.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ink/render/InkRenderOrderTest.kt`
 
 **Interfaces:**
 - Consumes: `InkCanvasData`, `Stroke`, `StrokeTool`, `PaperBackground`, `StrokeGeometry`.
@@ -259,7 +259,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/ink/render/ shared/src/commonTest/kotlin/com/sketchfy/ink/render/
+git add shared/src/commonMain/kotlin/com/sketchify/ink/render/ shared/src/commonTest/kotlin/com/sketchify/ink/render/
 git commit -m "feat: add dark-paper Skia InkCanvasRenderer with vertical band tile cache"
 ```
 
@@ -268,9 +268,9 @@ git commit -m "feat: add dark-paper Skia InkCanvasRenderer with vertical band ti
 ### Task 6: Inline Fit-to-Width & Focus/Expand UI Integration in Desktop App
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ink/ui/InkCanvasComposable.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/ink/ui/InkFocusOverlay.kt`
-- Modify: `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/SketchfyDesktopApp.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ink/ui/InkCanvasComposable.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/ink/ui/InkFocusOverlay.kt`
+- Modify: `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/SketchifyDesktopApp.kt`
 
 **Interfaces:**
 - Consumes: `InkEngine`, `InkCanvasRenderer`, `InkCanvasStore`, `Win32PointerBridge`, `NoteEditorScreen.inkCanvasSlot`.
@@ -285,7 +285,7 @@ git commit -m "feat: add dark-paper Skia InkCanvasRenderer with vertical band ti
 - **Focus mode (`InkFocusOverlay`):** Full-pane dark canvas with unrestricted zoom (`0.5x..4.0x`) and pan (`Ctrl+scroll`/wheel/barrel-pan on Windows; pinch-to-zoom & drag pan on Android when `readOnly = true`).
 - Register exact window-relative bounds via `onGloballyPositioned` so `Win32PointerBridge` maps screen pixels directly to canvas logical coordinates for whichever **Ink Canvas** (inline or focused) is under the stylus.
 
-- [ ] **Step 2: Wire into `SketchfyDesktopApp.kt` and verify build + tests**
+- [ ] **Step 2: Wire into `SketchifyDesktopApp.kt` and verify build + tests**
 
 Run: `.\gradlew.bat :shared:jvmTest :desktopApp:compileKotlinJvm`
 Expected: BUILD SUCCESSFUL, all tests PASS.
@@ -298,6 +298,6 @@ Verify: insert `/ink` block inside a Note, write a math proof inline (mouse whee
 - [ ] **Step 4: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/ink/ui/ desktopApp/src/
+git add shared/src/commonMain/kotlin/com/sketchify/ink/ui/ desktopApp/src/
 git commit -m "feat: integrate inline and Focus-mode dark-paper Ink Canvas into desktop editor"
 ```

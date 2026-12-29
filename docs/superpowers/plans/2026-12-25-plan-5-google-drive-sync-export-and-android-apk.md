@@ -1,4 +1,4 @@
-# Sketchfy Plan 5: Google Drive Sync, Vault Export & Standalone Android APK
+# Sketchify Plan 5: Google Drive Sync, Vault Export & Standalone Android APK
 
 > **For agentic workers:** REQUIRED SUB-SKILLS: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task, and read/apply `clean-code`, `design-patterns`, `ponytail`, and `karpathy-guidelines` on every task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -8,14 +8,14 @@
 
 **Tech Stack:** Ktor 3.6.3 (`ktor-client-core`, `ktor-client-cio`/`okhttp`, `ktor-client-content-negotiation`), Google Drive REST API v3 (`drive.file` scope), SQLDelight Android driver, AndroidX Security Crypto + Browser (Custom Tabs), Compose Multiplatform 1.13.0, `kotlin.test`.
 
-**Spec:** [2026-12-25-sketchfy-design.md](../specs/2026-12-25-sketchfy-design.md) · [ADR-0003](../../adr/0003-google-drive-serverless-sync.md)
+**Spec:** [2026-12-25-sketchify-design.md](../specs/2026-12-25-sketchify-design.md) · [ADR-0003](../../adr/0003-google-drive-serverless-sync.md)
 
 ## Global Constraints
 
-- **Serverless \$0 sync:** Direct client-to-Google-Drive API v3 (`drive.file` scope) into a visible `Sketchfy/` Drive folder:
-  - `Sketchfy/notes/<noteId>.json`
-  - `Sketchfy/ink/<canvasId>.json`
-  - `Sketchfy/images/<imageId>.<ext>`
+- **Serverless \$0 sync:** Direct client-to-Google-Drive API v3 (`drive.file` scope) into a visible `Sketchify/` Drive folder:
+  - `Sketchify/notes/<noteId>.json`
+  - `Sketchify/ink/<canvasId>.json`
+  - `Sketchify/images/<imageId>.<ext>`
 - **Android scope:** Standalone sideloaded APK (Android 8.0+ / API 26+), Dark Mode only, full text/heading/LaTeX/code/image/link creation & editing, **read-only view/zoom for Ink Canvases** (never mutates strokes).
 - **One-time OAuth walkthrough:** Include clear step-by-step setup guide (`docs/google-drive-oauth-setup.md`) so the user can configure personal Google Cloud OAuth credentials in ~5 minutes.
 
@@ -31,15 +31,15 @@
 
 ## File Structure
 
-- `shared/src/commonMain/kotlin/com/sketchfy/sync/NoteConflictMerger.kt` — deterministic per-Block merge for `Note` (`block.id` + `block.updatedAtEpochMs`) with `[Conflict Copy]` preservation.
-- `shared/src/commonMain/kotlin/com/sketchfy/sync/DriveContracts.kt` — `DriveTransport`, `TokenStore`, `OAuthTokens`, `DriveFileMeta`, `DriveChange`, `SyncResult`.
-- `shared/src/commonMain/kotlin/com/sketchfy/sync/DriveSyncEngine.kt` — folder bootstrap (`Sketchfy/`, `notes/`, `ink/`, `images/`, `conflicts/`), dirty-queue push, incremental `changes.list` pull, automatic 401 token refresh, atomic `startPageToken` commit.
-- `shared/src/commonMain/kotlin/com/sketchfy/sync/KtorDriveTransport.kt` — Ktor implementation of `DriveTransport` + OAuth 2.0 PKCE token exchange/refresh.
-- `shared/src/commonMain/kotlin/com/sketchfy/export/VaultExporter.kt` — exports all active **Notes** to a local folder as `.md` files (with LaTeX & `[[Title#Section]]`), dark-paper `.svg` renders of **Ink Canvases**, and copied images.
-- `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/auth/DesktopOAuthHelper.kt` — loopback `127.0.0.1:<ephemeral-port>` PKCE browser flow + Windows DPAPI (`CryptProtectData` via Java 25 FFM `crypt32.dll`) `TokenStore`.
-- `androidApp/src/main/kotlin/com/sketchfy/android/AndroidDriverFactory.kt` — Android SQLite driver + app-private asset dir.
-- `androidApp/src/main/kotlin/com/sketchfy/android/auth/AndroidOAuthHelper.kt` — Chrome Custom Tabs PKCE OAuth + `EncryptedSharedPreferences` `TokenStore`.
-- `androidApp/src/main/kotlin/com/sketchfy/android/MainActivity.kt` — Android Dark Mode shell: drawer (**Note** tree, **Graph**, **Trash**, Sync, `?` Shortcuts, Export/Settings), `NoteEditorScreen` with `readOnly = true` **Ink Canvases**, thumb-friendly bottom formatting/block toolbar, and tap-to-expand `InkFocusOverlay(readOnly = true)`.
+- `shared/src/commonMain/kotlin/com/sketchify/sync/NoteConflictMerger.kt` — deterministic per-Block merge for `Note` (`block.id` + `block.updatedAtEpochMs`) with `[Conflict Copy]` preservation.
+- `shared/src/commonMain/kotlin/com/sketchify/sync/DriveContracts.kt` — `DriveTransport`, `TokenStore`, `OAuthTokens`, `DriveFileMeta`, `DriveChange`, `SyncResult`.
+- `shared/src/commonMain/kotlin/com/sketchify/sync/DriveSyncEngine.kt` — folder bootstrap (`Sketchify/`, `notes/`, `ink/`, `images/`, `conflicts/`), dirty-queue push, incremental `changes.list` pull, automatic 401 token refresh, atomic `startPageToken` commit.
+- `shared/src/commonMain/kotlin/com/sketchify/sync/KtorDriveTransport.kt` — Ktor implementation of `DriveTransport` + OAuth 2.0 PKCE token exchange/refresh.
+- `shared/src/commonMain/kotlin/com/sketchify/export/VaultExporter.kt` — exports all active **Notes** to a local folder as `.md` files (with LaTeX & `[[Title#Section]]`), dark-paper `.svg` renders of **Ink Canvases**, and copied images.
+- `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/auth/DesktopOAuthHelper.kt` — loopback `127.0.0.1:<ephemeral-port>` PKCE browser flow + Windows DPAPI (`CryptProtectData` via Java 25 FFM `crypt32.dll`) `TokenStore`.
+- `androidApp/src/main/kotlin/com/sketchify/android/AndroidDriverFactory.kt` — Android SQLite driver + app-private asset dir.
+- `androidApp/src/main/kotlin/com/sketchify/android/auth/AndroidOAuthHelper.kt` — Chrome Custom Tabs PKCE OAuth + `EncryptedSharedPreferences` `TokenStore`.
+- `androidApp/src/main/kotlin/com/sketchify/android/MainActivity.kt` — Android Dark Mode shell: drawer (**Note** tree, **Graph**, **Trash**, Sync, `?` Shortcuts, Export/Settings), `NoteEditorScreen` with `readOnly = true` **Ink Canvases**, thumb-friendly bottom formatting/block toolbar, and tap-to-expand `InkFocusOverlay(readOnly = true)`.
 - `docs/google-drive-oauth-setup.md` — concise 5-minute Google Cloud Console OAuth setup walkthrough (Desktop + Android OAuth client IDs, `drive.file` scope, publishing for personal use so refresh tokens don't expire every 7 days).
 
 ---
@@ -47,8 +47,8 @@
 ### Task 1: Lossless Per-Block Conflict Merger
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/sync/NoteConflictMerger.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/sync/NoteConflictMergerTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/sync/NoteConflictMerger.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/sync/NoteConflictMergerTest.kt`
 
 **Interfaces:**
 - Consumes: `Note`, `Block`, `TextBlock`, `CodeBlock`, `BlockId`.
@@ -80,7 +80,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/sync/NoteConflictMerger.kt shared/src/commonTest/kotlin/com/sketchfy/sync/
+git add shared/src/commonMain/kotlin/com/sketchify/sync/NoteConflictMerger.kt shared/src/commonTest/kotlin/com/sketchify/sync/
 git commit -m "feat: add lossless per-Block conflict merger for offline multi-device edits"
 ```
 
@@ -89,9 +89,9 @@ git commit -m "feat: add lossless per-Block conflict merger for offline multi-de
 ### Task 2: `DriveSyncEngine` (Push Queue, `changes.list` Pull, Token Refresh & Recovery)
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/sync/DriveContracts.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/sync/DriveSyncEngine.kt`
-- Test: `shared/src/jvmTest/kotlin/com/sketchfy/sync/DriveSyncEngineTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/sync/DriveContracts.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/sync/DriveSyncEngine.kt`
+- Test: `shared/src/jvmTest/kotlin/com/sketchify/sync/DriveSyncEngineTest.kt`
 
 **Interfaces:**
 - Consumes: `NoteRepository`, `InkCanvasStore`, `ImageAssetStore`, `NoteConflictMerger`.
@@ -115,7 +115,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `DriveContracts.kt` and `DriveSyncEngine.kt`**
 
-Bootstrap `Sketchfy/{notes,ink,images,conflicts}` folders lazily on first sync (caching folder IDs in `sync_state`), pull changes via `changes.list` before pushing dirty queue (merging via `NoteConflictMerger`), commit `startPageToken` only after the full pull batch succeeds, and clear each dirty entry only after its upload returns 200.
+Bootstrap `Sketchify/{notes,ink,images,conflicts}` folders lazily on first sync (caching folder IDs in `sync_state`), pull changes via `changes.list` before pushing dirty queue (merging via `NoteConflictMerger`), commit `startPageToken` only after the full pull batch succeeds, and clear each dirty entry only after its upload returns 200.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -125,7 +125,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/sync/ shared/src/jvmTest/kotlin/com/sketchfy/sync/
+git add shared/src/commonMain/kotlin/com/sketchify/sync/ shared/src/jvmTest/kotlin/com/sketchify/sync/
 git commit -m "feat: add DriveSyncEngine with incremental changes.list pull and 401 refresh recovery"
 ```
 
@@ -134,10 +134,10 @@ git commit -m "feat: add DriveSyncEngine with incremental changes.list pull and 
 ### Task 3: Ktor Google Drive v3 Client, Windows OAuth PKCE & Guided Setup Walkthrough
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/sync/KtorDriveTransport.kt`
-- Create: `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/auth/DesktopOAuthHelper.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/sync/KtorDriveTransport.kt`
+- Create: `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/auth/DesktopOAuthHelper.kt`
 - Create: `docs/google-drive-oauth-setup.md`
-- Modify: `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/SketchfyDesktopApp.kt` (add Sync status indicator, Settings Google Sign-In/Out, debounced 4s background push + manual `Sync Now`)
+- Modify: `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/SketchifyDesktopApp.kt` (add Sync status indicator, Settings Google Sign-In/Out, debounced 4s background push + manual `Sync Now`)
 
 **Interfaces:**
 - Consumes: `DriveTransport`, `TokenStore`, `DriveSyncEngine`.
@@ -150,7 +150,7 @@ git commit -m "feat: add DriveSyncEngine with incremental changes.list pull and 
 
 - `KtorDriveTransport` calls Google Drive API v3 (`https://www.googleapis.com/drive/v3/files`, multipart upload `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart`, `https://www.googleapis.com/drive/v3/changes`, and OAuth token endpoint `https://oauth2.googleapis.com/token`).
 - `DesktopOAuthHelper` generates PKCE `code_verifier`/`code_challenge` (S256), starts a one-shot `com.sun.net.httpserver.HttpServer` on `127.0.0.1:0`, opens the default browser via `Desktop.getDesktop().browse(...)`, exchanges the code for tokens, and shuts down the loopback server immediately.
-- `docs/google-drive-oauth-setup.md` gives exact click-by-click steps: create Google Cloud project -> enable Google Drive API -> configure OAuth consent screen (`drive.file` scope, publish to Production for personal use so refresh tokens don't expire every 7 days) -> create Desktop + Android OAuth Client IDs -> paste Client ID into Sketchfy Settings.
+- `docs/google-drive-oauth-setup.md` gives exact click-by-click steps: create Google Cloud project -> enable Google Drive API -> configure OAuth consent screen (`drive.file` scope, publish to Production for personal use so refresh tokens don't expire every 7 days) -> create Desktop + Android OAuth Client IDs -> paste Client ID into Sketchify Settings.
 
 - [ ] **Step 2: Build and run tests**
 
@@ -160,7 +160,7 @@ Expected: BUILD SUCCESSFUL.
 - [ ] **Step 3: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/sync/KtorDriveTransport.kt desktopApp/src/ docs/google-drive-oauth-setup.md
+git add shared/src/commonMain/kotlin/com/sketchify/sync/KtorDriveTransport.kt desktopApp/src/ docs/google-drive-oauth-setup.md
 git commit -m "feat: add Ktor Google Drive v3 client, Windows PKCE OAuth, and setup guide"
 ```
 
@@ -169,8 +169,8 @@ git commit -m "feat: add Ktor Google Drive v3 client, Windows PKCE OAuth, and se
 ### Task 4: One-Click Local Vault Exporter (Markdown + Dark-Paper SVG Ink + Images)
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/export/VaultExporter.kt`
-- Test: `shared/src/jvmTest/kotlin/com/sketchfy/export/VaultExporterTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/export/VaultExporter.kt`
+- Test: `shared/src/jvmTest/kotlin/com/sketchify/export/VaultExporterTest.kt`
 
 **Interfaces:**
 - Consumes: `NoteRepository`, `InkCanvasStore`, `ImageAssetStore`, `orderStrokesForDarkPaper` (Plan 3).
@@ -202,7 +202,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/export/ shared/src/jvmTest/kotlin/com/sketchfy/export/ desktopApp/src/
+git add shared/src/commonMain/kotlin/com/sketchify/export/ shared/src/jvmTest/kotlin/com/sketchify/export/ desktopApp/src/
 git commit -m "feat: add one-click local vault exporter for Markdown, dark-paper SVG ink, and images"
 ```
 
@@ -211,16 +211,16 @@ git commit -m "feat: add one-click local vault exporter for Markdown, dark-paper
 ### Task 5: Standalone Android Companion APK (`:androidApp`)
 
 **Files:**
-- Create: `shared/src/androidMain/kotlin/com/sketchfy/data/AndroidDriverFactory.kt`
+- Create: `shared/src/androidMain/kotlin/com/sketchify/data/AndroidDriverFactory.kt`
 - Create: `androidApp/src/main/AndroidManifest.xml`
-- Create: `androidApp/src/main/kotlin/com/sketchfy/android/auth/AndroidOAuthHelper.kt`
-- Create: `androidApp/src/main/kotlin/com/sketchfy/android/ui/MobileFormattingBar.kt`
-- Create: `androidApp/src/main/kotlin/com/sketchfy/android/MainActivity.kt`
+- Create: `androidApp/src/main/kotlin/com/sketchify/android/auth/AndroidOAuthHelper.kt`
+- Create: `androidApp/src/main/kotlin/com/sketchify/android/ui/MobileFormattingBar.kt`
+- Create: `androidApp/src/main/kotlin/com/sketchify/android/MainActivity.kt`
 - Modify: `androidApp/build.gradle.kts` (configure APK signing/debug release config, `minSdk = 26`, Compose + AndroidX Browser + Security Crypto)
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/ink/ui/ReadOnlyInkPolicyTest.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/ink/ui/ReadOnlyInkPolicyTest.kt`
 
 **Interfaces:**
-- Consumes: `SketchfyTheme`, `NoteTreeSidebar`, `NoteEditorScreen`, `InkInteractionPolicy`, `InlineInkCanvasBlock`, `InkFocusOverlay`, `BlobGraphScreen`, `QuickSearchModal`, `TrashScreen`, `ShortcutsHelpPanel`, `DriveSyncEngine`.
+- Consumes: `SketchifyTheme`, `NoteTreeSidebar`, `NoteEditorScreen`, `InkInteractionPolicy`, `InlineInkCanvasBlock`, `InkFocusOverlay`, `BlobGraphScreen`, `QuickSearchModal`, `TrashScreen`, `ShortcutsHelpPanel`, `DriveSyncEngine`.
 - Produces: Installable sideloaded Android APK (`androidApp/build/outputs/apk/release/androidApp-release.apk` or debug APK).
 
 - [ ] **Step 1: Write failing `ReadOnlyInkPolicyTest.kt` (Review Focus #5)**

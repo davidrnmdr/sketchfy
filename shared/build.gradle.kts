@@ -25,7 +25,7 @@ kotlin {
 
     if (hasAndroidSdk) {
         (this as ExtensionAware).extensions.configure<KotlinMultiplatformAndroidLibraryTarget>("androidLibrary") {
-            namespace = "com.sketchfy.shared"
+            namespace = "com.sketchify.shared"
             compileSdk {
                 version = release(37) {
                     minorApiLevel = 1
@@ -64,8 +64,8 @@ kotlin {
 
 sqldelight {
     databases {
-        create("SketchfyDatabase") {
-            packageName.set("com.sketchfy.db")
+        create("SketchifyDatabase") {
+            packageName.set("com.sketchify.db")
             dialect("app.cash.sqldelight:sqlite-3-38-dialect:${libs.versions.sqldelight.get()}")
         }
     }

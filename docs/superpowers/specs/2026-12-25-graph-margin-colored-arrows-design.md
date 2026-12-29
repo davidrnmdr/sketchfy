@@ -1,9 +1,9 @@
-# Sketchfy — Margin-Anchored, Source-Colored Graph Arrows (Intermediate Design)
+# Sketchify — Margin-Anchored, Source-Colored Graph Arrows (Intermediate Design)
 
 **Date:** 2026-12-25
 **Status:** Approved
 **Branch:** `feat/plan-4-blob-graph`
-**Parent Spec:** [2026-12-25-sketchfy-design.md](./2026-12-25-sketchfy-design.md) · [ADR-0002](../../adr/0002-euler-blob-graph-visualization.md)
+**Parent Spec:** [2026-12-25-sketchify-design.md](./2026-12-25-sketchify-design.md) · [ADR-0002](../../adr/0002-euler-blob-graph-visualization.md)
 
 ---
 

@@ -1,6 +1,6 @@
 # Unified block-based Note model
 
-Sketchfy uses a single unified **Note** type made of ordered **Blocks** (headings, text with LaTeX, **Code Blocks**, and embedded **Ink Canvases**) rather than fixed-size pages or separate text/handwriting note types. This lets math derivations sit directly beneath explanations or code snippets, allows **Links** to target any heading **Section**, and keeps **Notes** readable on Android (text reflows naturally while **Ink Canvases** scale as crisp vectors).
+Sketchify uses a single unified **Note** type made of ordered **Blocks** (headings, text with LaTeX, **Code Blocks**, and embedded **Ink Canvases**) rather than fixed-size pages or separate text/handwriting note types. This lets math derivations sit directly beneath explanations or code snippets, allows **Links** to target any heading **Section**, and keeps **Notes** readable on Android (text reflows naturally while **Ink Canvases** scale as crisp vectors).
 
 ## Considered Options
 

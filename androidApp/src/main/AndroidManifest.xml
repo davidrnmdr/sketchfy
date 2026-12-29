@@ -4,11 +4,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
-        android:name=".SketchfyApplication"
+        android:name=".SketchifyApplication"
         android:allowBackup="false"
-        android:label="Sketchfy"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="Sketchify"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Sketchfy">
+        android:theme="@style/Theme.Sketchify">
 
         <activity
             android:name=".MainActivity"
@@ -26,8 +28,8 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <!-- AndroidOAuthRedirect.parseCallback enforces the /oauth2redirect path. -->
-                <data android:scheme="com.sketchfy.android" />
-                <data android:scheme="${sketchfyOAuthScheme}" />
+                <data android:scheme="com.sketchify.android" />
+                <data android:scheme="${sketchifyOAuthScheme}" />
             </intent-filter>
         </activity>
     </application>

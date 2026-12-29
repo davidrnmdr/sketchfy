@@ -1,6 +1,6 @@
 # Kotlin & Compose Multiplatform with native Win32 stylus bridge
 
-Sketchfy is built with Kotlin Multiplatform and Compose Multiplatform (JVM/Skia on Windows, native Jetpack Compose on Android), avoiding TypeScript/React, Flutter/Dart, and Electron. Because standard JVM/AWT drops Windows pen pressure, Windows desktop uses a small native Win32 `WM_POINTER` bridge (`GetPointerPenInfoHistory`) to stream raw 233 PPS / 1024-level OS-normalized stylus data (with barrel/eraser flags; Wintab only as a fallback if the M0 spike reveals a driver issue) from the Zinnia Momentum MT100 directly into Compose's Skia `InkCanvas`.
+Sketchify is built with Kotlin Multiplatform and Compose Multiplatform (JVM/Skia on Windows, native Jetpack Compose on Android), avoiding TypeScript/React, Flutter/Dart, and Electron. Because standard JVM/AWT drops Windows pen pressure, Windows desktop uses a small native Win32 `WM_POINTER` bridge (`GetPointerPenInfoHistory`) to stream raw 233 PPS / 1024-level OS-normalized stylus data (with barrel/eraser flags; Wintab only as a fallback if the M0 spike reveals a driver issue) from the Zinnia Momentum MT100 directly into Compose's Skia `InkCanvas`.
 
 ## Considered Options
 

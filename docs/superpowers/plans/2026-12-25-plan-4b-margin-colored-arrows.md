@@ -1,4 +1,4 @@
-# Sketchfy Plan 4b: Margin-Anchored, Source-Colored Graph Arrows
+# Sketchify Plan 4b: Margin-Anchored, Source-Colored Graph Arrows
 
 > **For agentic workers:** REQUIRED SUB-SKILLS: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task, and read/apply `clean-code`, `design-patterns`, `ponytail`, and `karpathy-guidelines` on every task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -29,19 +29,19 @@
 
 ## File Structure
 
-- `shared/src/commonMain/kotlin/com/sketchfy/graph/GraphModels.kt` — add `EdgeMarginAnchors(start, control, end)`.
-- `shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphLayoutEngine.kt` — retain coincident-center edges in `buildEdges`; add `intersectRayWithClosedContour`, `resolveEdgeMarginAnchors`, and `computeEdgeFanOffsets`.
-- `shared/src/commonTest/kotlin/com/sketchfy/graph/BlobGraphLayoutEngineTest.kt` — TDD tests covering Review Focus #1–#4.
-- `shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphScreen.kt` — cache Pass-1 deformed contours per `NoteId` in reusable scratch buffers; render margin-anchored, source-accent-colored Bezier arrows + origin dots + sharp arrowheads + `linkCount` pills.
+- `shared/src/commonMain/kotlin/com/sketchify/graph/GraphModels.kt` — add `EdgeMarginAnchors(start, control, end)`.
+- `shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphLayoutEngine.kt` — retain coincident-center edges in `buildEdges`; add `intersectRayWithClosedContour`, `resolveEdgeMarginAnchors`, and `computeEdgeFanOffsets`.
+- `shared/src/commonTest/kotlin/com/sketchify/graph/BlobGraphLayoutEngineTest.kt` — TDD tests covering Review Focus #1–#4.
+- `shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphScreen.kt` — cache Pass-1 deformed contours per `NoteId` in reusable scratch buffers; render margin-anchored, source-accent-colored Bezier arrows + origin dots + sharp arrowheads + `linkCount` pills.
 
 ---
 
 ### Task 1: Pure Contour Ray-Intersection, Nested Margin Anchoring & Angular Fan Spread
 
 **Files:**
-- Modify: `shared/src/commonMain/kotlin/com/sketchfy/graph/GraphModels.kt`
-- Modify: `shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphLayoutEngine.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/graph/BlobGraphLayoutEngineTest.kt`
+- Modify: `shared/src/commonMain/kotlin/com/sketchify/graph/GraphModels.kt`
+- Modify: `shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphLayoutEngine.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/graph/BlobGraphLayoutEngineTest.kt`
 
 **Interfaces:**
 - Consumes: `LaidOutBlob`, `LaidOutEdge`, `Point2D`, `deformFluidBlobInto`, `computeEdgeControlPoint`.
@@ -81,7 +81,7 @@ Expected: PASS (0 warnings).
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/graph/GraphModels.kt shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphLayoutEngine.kt shared/src/commonTest/kotlin/com/sketchfy/graph/BlobGraphLayoutEngineTest.kt
+git add shared/src/commonMain/kotlin/com/sketchify/graph/GraphModels.kt shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphLayoutEngine.kt shared/src/commonTest/kotlin/com/sketchify/graph/BlobGraphLayoutEngineTest.kt
 git commit -m "feat: add live fluid contour margin anchoring and angular fan spread for Graph links"
 ```
 
@@ -90,8 +90,8 @@ git commit -m "feat: add live fluid contour margin anchoring and angular fan spr
 ### Task 2: Pass-1 Contour Caching, Source-Colored Arrows & Origin Anchor Dots in `BlobGraphScreen`
 
 **Files:**
-- Modify: `shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphScreen.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/graph/BlobGraphLayoutEngineTest.kt` *(or a small pure helper test for `resolveEdgeVisualStyle` if extracted)*
+- Modify: `shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphScreen.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/graph/BlobGraphLayoutEngineTest.kt` *(or a small pure helper test for `resolveEdgeVisualStyle` if extracted)*
 
 **Interfaces:**
 - Consumes: `EdgeMarginAnchors`, `resolveEdgeMarginAnchors`, `computeEdgeFanOffsets`, `accentByNoteId` (Plan 4 Task 4).
@@ -127,6 +127,6 @@ Expected: BUILD SUCCESSFUL, all tests PASS, 0 compiler warnings.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphScreen.kt shared/src/commonTest/kotlin/com/sketchfy/graph/
+git add shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphScreen.kt shared/src/commonTest/kotlin/com/sketchify/graph/
 git commit -m "feat: anchor Graph link arrows to live fluid Blob margins in source Blob accent color"
 ```

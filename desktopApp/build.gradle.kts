@@ -1,3 +1,5 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.kotlinSerialization)
@@ -35,7 +37,7 @@ tasks.withType<Test> {
 tasks.register<JavaExec>("runStylusSpike") {
     group = "application"
     description = "Runs the Milestone 0 dark-paper Win32 stylus spike window."
-    mainClass.set("com.sketchfy.desktop.spike.StylusSpikeAppKt")
+    mainClass.set("com.sketchify.desktop.spike.StylusSpikeAppKt")
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 
     val jvmCompilation = kotlin.jvm().compilations.getByName("main")
@@ -47,7 +49,27 @@ tasks.register<JavaExec>("runStylusSpike") {
 
 compose.desktop {
     application {
-        mainClass = "com.sketchfy.desktop.SketchfyDesktopAppKt"
+        mainClass = "com.sketchify.desktop.SketchifyDesktopAppKt"
         jvmArgs += listOf("--enable-native-access=ALL-UNNAMED")
+
+        nativeDistributions {
+            targetFormats(TargetFormat.Msi)
+            packageName = "Sketchify"
+            packageVersion = "0.1.0"
+            description = "Sketchify — Personal Math, Code & Handwriting Notes"
+            vendor = "Sketchify"
+            // Bundle all JDK modules so SQLite JDBC, Ktor TLS, and Java 25 FFM never miss a runtime module.
+            includeAllModules = true
+
+            windows {
+                iconFile.set(project.file("src/jvmMain/resources/icons/sketchify.ico"))
+                menu = true
+                menuGroup = "Sketchify"
+                shortcut = true
+                perUserInstall = true
+                dirChooser = true
+                upgradeUuid = "8f4c1b7e-6d3a-4b2e-9a1c-5e7f3d2c1b0a"
+            }
+        }
     }
 }

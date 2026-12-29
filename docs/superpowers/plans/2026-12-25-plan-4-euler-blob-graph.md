@@ -1,14 +1,14 @@
-# Sketchfy Plan 4: Organic Euler-Blob Graph Visualization
+# Sketchify Plan 4: Organic Euler-Blob Graph Visualization
 
 > **For agentic workers:** REQUIRED SUB-SKILLS: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task, and read/apply `clean-code`, `design-patterns`, `ponytail`, and `karpathy-guidelines` on every task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build Sketchfy's shared Skia **Graph** view rendering parent-child **Note** nesting as **fluid, softly moving organic Blobs** (continuous living membrane undulation + smooth collapse/expand morphing), explicit **Links** as curved Bezier edges, per-**Blob** collapse/expand with aggregated links, and Global vs. Local graph modes.
+**Goal:** Build Sketchify's shared Skia **Graph** view rendering parent-child **Note** nesting as **fluid, softly moving organic Blobs** (continuous living membrane undulation + smooth collapse/expand morphing), explicit **Links** as curved Bezier edges, per-**Blob** collapse/expand with aggregated links, and Global vs. Local graph modes.
 
 **Architecture:** Pure deterministic Kotlin layout, contour generation, and bounded time-parameterized fluid deformation in `:shared` (`commonMain`)—hierarchical bottom-up circle/hull packing -> organic smooth Chaikin/Catmull-Rom **Blob** contours -> bounded harmonic fluid wobble (`deformFluidBlob`) -> deduplicated Bezier edges -> hit-testing—driven at 60 fps on a single shared Skia/Compose `Canvas` used identically on Windows and Android.
 
-**Tech Stack:** Kotlin Multiplatform, Compose Multiplatform Skia `Canvas`, `NoteRepository` (Plan 1), `SketchfyDesktopApp` (Plan 2), `kotlin.test`.
+**Tech Stack:** Kotlin Multiplatform, Compose Multiplatform Skia `Canvas`, `NoteRepository` (Plan 1), `SketchifyDesktopApp` (Plan 2), `kotlin.test`.
 
-**Spec:** [2026-12-25-sketchfy-design.md](../specs/2026-12-25-sketchfy-design.md) · [GLOSSARY.md](../../../GLOSSARY.md) · [ADR-0002](../../adr/0002-euler-blob-graph-visualization.md)
+**Spec:** [2026-12-25-sketchify-design.md](../specs/2026-12-25-sketchify-design.md) · [GLOSSARY.md](../../../GLOSSARY.md) · [ADR-0002](../../adr/0002-euler-blob-graph-visualization.md)
 
 ## Global Constraints
 
@@ -30,21 +30,21 @@
 
 ## File Structure
 
-- `shared/src/commonMain/kotlin/com/sketchfy/graph/GraphModels.kt` — `GraphMode` (`GLOBAL`, `LOCAL`), `BlobNode`, `GraphEdge`, `GraphScene`, `Point2D`.
-- `shared/src/commonMain/kotlin/com/sketchfy/graph/GraphProjection.kt` — Global/Local subgraph filtering, collapse/expand tree folding, link re-anchoring & deduplication (`linkCount`), self-link exclusion.
-- `shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphLayoutEngine.kt` — bottom-up hierarchical circle/disc packing + sibling separation + organic padded smooth **Blob** contour generation (Catmull-Rom / Chaikin subdivision around padded convex hull + slight deterministic organic perturbation) + Bezier curve control points.
-- `shared/src/commonMain/kotlin/com/sketchfy/graph/GraphHitTester.kt` — screen-to-world transform, deepest-first **Blob**/leaf hit testing, collapse-button hit testing.
-- `shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphScreen.kt` — shared Skia/Compose interactive canvas (pan, wheel/pinch zoom, hover/selection highlighting, Global/Local toggle, Fit-to-View button, click **Blob** header/leaf to open **Note**).
-- `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/SketchfyDesktopApp.kt` — wire sidebar `Graph` toggle to `BlobGraphScreen`.
+- `shared/src/commonMain/kotlin/com/sketchify/graph/GraphModels.kt` — `GraphMode` (`GLOBAL`, `LOCAL`), `BlobNode`, `GraphEdge`, `GraphScene`, `Point2D`.
+- `shared/src/commonMain/kotlin/com/sketchify/graph/GraphProjection.kt` — Global/Local subgraph filtering, collapse/expand tree folding, link re-anchoring & deduplication (`linkCount`), self-link exclusion.
+- `shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphLayoutEngine.kt` — bottom-up hierarchical circle/disc packing + sibling separation + organic padded smooth **Blob** contour generation (Catmull-Rom / Chaikin subdivision around padded convex hull + slight deterministic organic perturbation) + Bezier curve control points.
+- `shared/src/commonMain/kotlin/com/sketchify/graph/GraphHitTester.kt` — screen-to-world transform, deepest-first **Blob**/leaf hit testing, collapse-button hit testing.
+- `shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphScreen.kt` — shared Skia/Compose interactive canvas (pan, wheel/pinch zoom, hover/selection highlighting, Global/Local toggle, Fit-to-View button, click **Blob** header/leaf to open **Note**).
+- `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/SketchifyDesktopApp.kt` — wire sidebar `Graph` toggle to `BlobGraphScreen`.
 
 ---
 
 ### Task 1: Hierarchical Packing & Organic Blob Contour Engine
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/graph/GraphModels.kt`
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphLayoutEngine.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/graph/BlobGraphLayoutEngineTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/graph/GraphModels.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphLayoutEngine.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/graph/BlobGraphLayoutEngineTest.kt`
 
 **Interfaces:**
 - Consumes: `NoteId`.
@@ -80,7 +80,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/graph/GraphModels.kt shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphLayoutEngine.kt shared/src/commonTest/kotlin/com/sketchfy/graph/
+git add shared/src/commonMain/kotlin/com/sketchify/graph/GraphModels.kt shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphLayoutEngine.kt shared/src/commonTest/kotlin/com/sketchify/graph/
 git commit -m "feat: add hierarchical organic Blob packing and smooth contour layout engine"
 ```
 
@@ -89,8 +89,8 @@ git commit -m "feat: add hierarchical organic Blob packing and smooth contour la
 ### Task 2: Global/Local Graph Projection, Collapse Folding & Edge Aggregation
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/graph/GraphProjection.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/graph/GraphProjectionTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/graph/GraphProjection.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/graph/GraphProjectionTest.kt`
 
 **Interfaces:**
 - Consumes: `Note`, `NoteId`, `NoteRepository.listActiveLinkEdges()`, `LayoutTreeNode`.
@@ -123,7 +123,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/graph/GraphProjection.kt shared/src/commonTest/kotlin/com/sketchfy/graph/GraphProjectionTest.kt
+git add shared/src/commonMain/kotlin/com/sketchify/graph/GraphProjection.kt shared/src/commonTest/kotlin/com/sketchify/graph/GraphProjectionTest.kt
 git commit -m "feat: add GraphProjection for Global/Local scoping, Blob collapse, and edge aggregation"
 ```
 
@@ -132,8 +132,8 @@ git commit -m "feat: add GraphProjection for Global/Local scoping, Blob collapse
 ### Task 3: Graph Viewport Camera & Deepest-First Hit Testing
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/graph/GraphHitTester.kt`
-- Test: `shared/src/commonTest/kotlin/com/sketchfy/graph/GraphHitTesterTest.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/graph/GraphHitTester.kt`
+- Test: `shared/src/commonTest/kotlin/com/sketchify/graph/GraphHitTesterTest.kt`
 
 **Interfaces:**
 - Consumes: `GraphScene`, `LaidOutBlob`, `Point2D`.
@@ -166,7 +166,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/graph/GraphHitTester.kt shared/src/commonTest/kotlin/com/sketchfy/graph/GraphHitTesterTest.kt
+git add shared/src/commonMain/kotlin/com/sketchify/graph/GraphHitTester.kt shared/src/commonTest/kotlin/com/sketchify/graph/GraphHitTesterTest.kt
 git commit -m "feat: add GraphHitTester and viewport camera fit logic"
 ```
 
@@ -175,15 +175,15 @@ git commit -m "feat: add GraphHitTester and viewport camera fit logic"
 ### Task 4: Shared Skia `BlobGraphScreen` & Desktop Wiring
 
 **Files:**
-- Create: `shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphScreen.kt`
-- Modify: `desktopApp/src/jvmMain/kotlin/com/sketchfy/desktop/SketchfyDesktopApp.kt`
+- Create: `shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphScreen.kt`
+- Modify: `desktopApp/src/jvmMain/kotlin/com/sketchify/desktop/SketchifyDesktopApp.kt`
 
 **Interfaces:**
 - Consumes: `GraphProjection`, `BlobGraphLayoutEngine`, `GraphHitTester`, `NoteRepository`.
 - Produces:
   - `@Composable fun BlobGraphScreen(activeNotes, rawEdges, activeNoteId, onOpenNote: (NoteId) -> Unit, onClose: () -> Unit)`
 
-- [ ] **Step 1: Implement `BlobGraphScreen.kt` and wire into `SketchfyDesktopApp.kt`**
+- [ ] **Step 1: Implement `BlobGraphScreen.kt` and wire into `SketchifyDesktopApp.kt`**
 
 Render fluid organic filled `Path` contours outer-to-inner driven by a 60 fps `withFrameNanos` clock calling `BlobGraphLayoutEngine.deformFluidBlob(blob, timeSec)` (plus smooth spring interpolation of positions/radii when collapsing/expanding **Blobs** and subtle interactive wobble on hover/drag), depth-based translucent Catppuccin Mocha palettes, title badges + `−`/`+` collapse pills on parent **Blobs**, curved quadratic Bezier **Link** edges with subtle arrowheads (and edge count badge when `linkCount > 1`), hover highlight dimming non-neighbors, pan + wheel/pinch zoom, and floating top bar (`Global` / `Local` toggle, `Fit View`, `Close`).
 
@@ -200,6 +200,6 @@ Verify: create 3 levels of nested notes + cross-links, open **Graph**, verify sm
 - [ ] **Step 4: Commit**
 
 ```powershell
-git add shared/src/commonMain/kotlin/com/sketchfy/graph/BlobGraphScreen.kt desktopApp/src/
+git add shared/src/commonMain/kotlin/com/sketchify/graph/BlobGraphScreen.kt desktopApp/src/
 git commit -m "feat: add interactive Skia Euler-Blob Graph screen and wire into desktop app"
 ```

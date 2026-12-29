@@ -1,4 +1,4 @@
-# Sketchfy
+# Sketchify
 
 Personal study and note-taking application combining structured hierarchical notes, graph visualization, and natural pressure-sensitive handwriting for studying math.
 

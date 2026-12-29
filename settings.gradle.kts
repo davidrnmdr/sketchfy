@@ -1,4 +1,4 @@
-rootProject.name = "sketchfy"
+rootProject.name = "sketchify"
 
 pluginManagement {
     repositories {
