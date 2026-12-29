@@ -42,7 +42,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyColors
+import com.sketchfy.ui.theme.SketchfyTheme
 
 enum class ShortcutCategory(val displayName: String) {
     MARKDOWN("Markdown"),
@@ -94,6 +95,7 @@ fun ShortcutsHelpPanel(
 ) {
     if (!isOpen) return
 
+    val colors = SketchfyTheme.colors
     val focusRequester = remember { FocusRequester() }
     val scrollState = rememberScrollState()
     val entriesByCategory = remember { ShortcutsCatalog.entries.groupBy { it.category } }
@@ -105,7 +107,7 @@ fun ShortcutsHelpPanel(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Crust.copy(alpha = 0.72f))
+            .background(colors.backdrop.copy(alpha = 0.72f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -134,14 +136,14 @@ fun ShortcutsHelpPanel(
                     onClick = {},
                 ),
             shape = RoundedCornerShape(12.dp),
-            color = CatppuccinMocha.Mantle,
-            border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+            color = colors.panel,
+            border = BorderStroke(1.dp, colors.surface1),
             shadowElevation = 16.dp,
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 ShortcutsPanelHeader(onDismiss = onDismiss)
 
-                HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
+                HorizontalDivider(color = colors.surface1, thickness = 1.dp)
 
                 Column(
                     modifier = Modifier
@@ -168,6 +170,7 @@ fun ShortcutsHelpPanel(
 
 @Composable
 private fun ShortcutsPanelHeader(onDismiss: () -> Unit) {
+    val colors = SketchfyTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -179,7 +182,7 @@ private fun ShortcutsPanelHeader(onDismiss: () -> Unit) {
             text = "Shortcuts & Commands",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            color = CatppuccinMocha.Text,
+            color = colors.text,
         )
 
         Surface(
@@ -187,15 +190,15 @@ private fun ShortcutsPanelHeader(onDismiss: () -> Unit) {
                 .clip(RoundedCornerShape(6.dp))
                 .clickable(onClick = onDismiss),
             shape = RoundedCornerShape(6.dp),
-            color = CatppuccinMocha.Surface0,
-            border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+            color = colors.surface0,
+            border = BorderStroke(1.dp, colors.surface1),
         ) {
             Text(
                 text = "Close",
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                color = CatppuccinMocha.Subtext0,
+                color = colors.subtext0,
             )
         }
     }
@@ -206,7 +209,8 @@ private fun ShortcutCategorySection(
     category: ShortcutCategory,
     entries: List<ShortcutEntry>,
 ) {
-    val accentColor = categoryAccent(category)
+    val colors = SketchfyTheme.colors
+    val accentColor = categoryAccent(category, colors)
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
@@ -226,18 +230,19 @@ private fun ShortcutCategorySection(
 
 @Composable
 private fun ShortcutEntryRow(entry: ShortcutEntry) {
+    val colors = SketchfyTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .background(CatppuccinMocha.Base)
+            .background(colors.background)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
             shape = RoundedCornerShape(4.dp),
-            color = CatppuccinMocha.Surface0,
-            border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+            color = colors.surface0,
+            border = BorderStroke(1.dp, colors.surface1),
         ) {
             Text(
                 text = entry.trigger,
@@ -245,21 +250,21 @@ private fun ShortcutEntryRow(entry: ShortcutEntry) {
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                color = CatppuccinMocha.Lavender,
+                color = colors.secondary,
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = entry.description,
             style = MaterialTheme.typography.bodySmall,
-            color = CatppuccinMocha.Text,
+            color = colors.text,
         )
     }
 }
 
-private fun categoryAccent(category: ShortcutCategory): Color = when (category) {
-    ShortcutCategory.MARKDOWN -> CatppuccinMocha.Mauve
-    ShortcutCategory.SLASH -> CatppuccinMocha.Blue
-    ShortcutCategory.KEYBOARD -> CatppuccinMocha.Lavender
-    ShortcutCategory.STYLUS -> CatppuccinMocha.Green
+private fun categoryAccent(category: ShortcutCategory, colors: SketchfyColors): Color = when (category) {
+    ShortcutCategory.MARKDOWN -> colors.primary
+    ShortcutCategory.SLASH -> colors.blue
+    ShortcutCategory.KEYBOARD -> colors.secondary
+    ShortcutCategory.STYLUS -> colors.success
 }

@@ -83,7 +83,7 @@ import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle as BlockTextStyle
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyTheme
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -103,6 +103,7 @@ fun NoteEditorScreen(
     allowInsertInkCanvas: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     val latestOnPasteImage by rememberUpdatedState(onPasteImage)
     val latestOnRequestImagePicker by rememberUpdatedState(onRequestImagePicker)
     val latestOnAction by rememberUpdatedState(onAction)
@@ -144,7 +145,7 @@ fun NoteEditorScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Base)
+            .background(colors.background)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -174,7 +175,7 @@ fun NoteEditorScreen(
                 onFocus = unfocusBlockIfNeeded,
             )
 
-            HorizontalDivider(color = CatppuccinMocha.Surface0, thickness = 1.dp)
+            HorizontalDivider(color = colors.surface0, thickness = 1.dp)
 
             if (state.note.blocks.isEmpty()) {
                 EmptyNotePrompt(
@@ -274,11 +275,12 @@ private fun EditorBanner(
     message: String,
     onDismiss: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(8.dp),
-        color = CatppuccinMocha.Yellow.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, CatppuccinMocha.Yellow.copy(alpha = 0.45f)),
+        color = colors.warning.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.45f)),
     ) {
         Row(
             modifier = Modifier
@@ -289,13 +291,13 @@ private fun EditorBanner(
         ) {
             Text(
                 text = message,
-                color = CatppuccinMocha.Yellow,
+                color = colors.warning,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
             )
             Text(
                 text = "Dismiss",
-                color = CatppuccinMocha.Subtext1,
+                color = colors.subtext1,
                 fontSize = 12.sp,
                 modifier = Modifier
                     .clickable(onClick = onDismiss)
@@ -312,6 +314,7 @@ private fun NoteTitleField(
     onChangeTitle: (String) -> Unit,
     onFocus: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     val titleState = remember(noteId) { TextFieldState(initialText = title) }
     var lastEmitted by remember(noteId) { mutableStateOf(title) }
     var wasFocused by remember(noteId) { mutableStateOf(false) }
@@ -348,19 +351,19 @@ private fun NoteTitleField(
             }
             .padding(vertical = 4.dp),
         textStyle = TextStyle(
-            color = CatppuccinMocha.Text,
+            color = colors.text,
             fontSize = 28.sp,
             fontWeight = FontWeight.Bold,
             lineHeight = 36.sp,
         ),
-        cursorBrush = SolidColor(CatppuccinMocha.Mauve),
+        cursorBrush = SolidColor(colors.primary),
         lineLimits = TextFieldLineLimits.SingleLine,
         decorator = { innerTextField ->
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (titleState.text.isEmpty()) {
                     Text(
                         text = "Untitled Note",
-                        color = CatppuccinMocha.Overlay0,
+                        color = colors.overlay0,
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -373,17 +376,18 @@ private fun NoteTitleField(
 
 @Composable
 private fun EmptyNotePrompt(onAddBlock: () -> Unit) {
+    val colors = SketchfyTheme.colors
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onAddBlock),
         shape = RoundedCornerShape(8.dp),
-        color = CatppuccinMocha.Mantle,
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface0),
+        color = colors.panel,
+        border = BorderStroke(1.dp, colors.surface0),
     ) {
         Text(
             text = "+ Click to add your first block (or type / for commands)",
-            color = CatppuccinMocha.Overlay1,
+            color = colors.overlay1,
             fontSize = 14.sp,
             modifier = Modifier.padding(14.dp),
         )
@@ -397,6 +401,7 @@ private fun AppendBlockFooter(
     onInsertImage: () -> Unit,
     onInsertLink: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val isHovered by interaction.collectIsHoveredAsState()
@@ -405,7 +410,7 @@ private fun AppendBlockFooter(
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
-                .background(if (isHovered || menuExpanded) CatppuccinMocha.Surface0 else Color.Transparent)
+                .background(if (isHovered || menuExpanded) colors.surface0 else Color.Transparent)
                 .hoverable(interaction)
                 .clickable { menuExpanded = true }
                 .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -414,13 +419,13 @@ private fun AppendBlockFooter(
         ) {
             Text(
                 text = "+",
-                color = if (isHovered || menuExpanded) CatppuccinMocha.Mauve else CatppuccinMocha.Overlay1,
+                color = if (isHovered || menuExpanded) colors.primary else colors.overlay1,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
             )
             Text(
                 text = "Add block below",
-                color = if (isHovered || menuExpanded) CatppuccinMocha.Text else CatppuccinMocha.Overlay1,
+                color = if (isHovered || menuExpanded) colors.text else colors.overlay1,
                 fontSize = 13.sp,
             )
         }
@@ -479,6 +484,7 @@ private fun EditorBlockRow(
     inkCanvasSlot: @Composable (InkCanvasBlock) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     var menuExpanded by remember(block.id) { mutableStateOf(false) }
     val plusInteraction = remember { MutableInteractionSource() }
     val isPlusHovered by plusInteraction.collectIsHoveredAsState()
@@ -487,8 +493,8 @@ private fun EditorBlockRow(
     val highlightModifier = if (isHighlighted) {
         Modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(CatppuccinMocha.Mauve.copy(alpha = 0.08f))
-            .border(1.dp, CatppuccinMocha.Mauve.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+            .background(colors.primary.copy(alpha = 0.08f))
+            .border(1.dp, colors.primary.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
             .padding(horizontal = 8.dp, vertical = 4.dp)
     } else {
         Modifier
@@ -514,14 +520,14 @@ private fun EditorBlockRow(
                 modifier = Modifier
                     .size(24.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (isPlusHovered || menuExpanded) CatppuccinMocha.Surface0 else Color.Transparent)
+                    .background(if (isPlusHovered || menuExpanded) colors.surface0 else Color.Transparent)
                     .hoverable(plusInteraction)
                     .clickable { menuExpanded = true },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "+",
-                    color = if (isPlusHovered || menuExpanded) CatppuccinMocha.Mauve else CatppuccinMocha.Overlay1,
+                    color = if (isPlusHovered || menuExpanded) colors.primary else colors.overlay1,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                 )
@@ -746,7 +752,10 @@ private fun EditableTextBlockField(
             }
     }
 
-    val textStyle = remember(headingLevel) { editorTextStyleForHeading(headingLevel) }
+    val colors = SketchfyTheme.colors
+    val textStyle = remember(headingLevel, colors.text) {
+        editorTextStyleForHeading(headingLevel, colors.text)
+    }
 
     BasicTextField(
         state = textState,
@@ -754,8 +763,8 @@ private fun EditableTextBlockField(
             .fillMaxWidth()
             .focusRequester(focusRequester)
             .clip(RoundedCornerShape(6.dp))
-            .background(CatppuccinMocha.Mantle)
-            .border(1.dp, CatppuccinMocha.Lavender.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+            .background(colors.panel)
+            .border(1.dp, colors.secondary.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -807,13 +816,13 @@ private fun EditableTextBlockField(
                 }
             },
         textStyle = textStyle,
-        cursorBrush = SolidColor(CatppuccinMocha.Mauve),
+        cursorBrush = SolidColor(colors.primary),
         decorator = { innerTextField ->
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (textState.text.isEmpty()) {
                     Text(
                         text = if (headingLevel != null) "Heading $headingLevel" else "Type '/' for commands or '[[' to link...",
-                        color = CatppuccinMocha.Overlay0,
+                        color = colors.overlay0,
                         style = textStyle,
                     )
                 }
@@ -829,11 +838,11 @@ private fun isPendingCodeFence(text: String): Boolean {
     return language.none { it.isWhitespace() || it == '`' }
 }
 
-private fun editorTextStyleForHeading(level: Int?): TextStyle = when (level) {
-    1 -> TextStyle(color = CatppuccinMocha.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp)
-    2 -> TextStyle(color = CatppuccinMocha.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, lineHeight = 28.sp)
-    3 -> TextStyle(color = CatppuccinMocha.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, lineHeight = 25.sp)
-    else -> TextStyle(color = CatppuccinMocha.Text, fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp)
+private fun editorTextStyleForHeading(level: Int?, textColor: Color): TextStyle = when (level) {
+    1 -> TextStyle(color = textColor, fontSize = 26.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp)
+    2 -> TextStyle(color = textColor, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, lineHeight = 28.sp)
+    3 -> TextStyle(color = textColor, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, lineHeight = 25.sp)
+    else -> TextStyle(color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp)
 }
 
 @Composable
@@ -846,49 +855,50 @@ private fun BlockContextMenu(
     onInsertLink: () -> Unit,
     onDeleteBlock: (() -> Unit)?,
 ) {
+    val colors = SketchfyTheme.colors
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        containerColor = CatppuccinMocha.Surface0,
+        containerColor = colors.surface0,
     ) {
         DropdownMenuItem(
-            text = { Text("Heading 1", color = CatppuccinMocha.Text, fontSize = 13.sp) },
+            text = { Text("Heading 1", color = colors.text, fontSize = 13.sp) },
             onClick = { onInsertBlock(HeadingBlock(BlockId.new(), 1, 0L, "")) },
         )
         DropdownMenuItem(
-            text = { Text("Heading 2", color = CatppuccinMocha.Text, fontSize = 13.sp) },
+            text = { Text("Heading 2", color = colors.text, fontSize = 13.sp) },
             onClick = { onInsertBlock(HeadingBlock(BlockId.new(), 2, 0L, "")) },
         )
         DropdownMenuItem(
-            text = { Text("Text", color = CatppuccinMocha.Text, fontSize = 13.sp) },
+            text = { Text("Text", color = colors.text, fontSize = 13.sp) },
             onClick = { onInsertBlock(TextBlock(BlockId.new(), BlockTextStyle.PARAGRAPH, 0L, "")) },
         )
         DropdownMenuItem(
-            text = { Text("Code Block", color = CatppuccinMocha.Text, fontSize = 13.sp) },
+            text = { Text("Code Block", color = colors.text, fontSize = 13.sp) },
             onClick = { onInsertBlock(CodeBlock(BlockId.new(), 0L, language = "kotlin", code = "")) },
         )
         DropdownMenuItem(
-            text = { Text("LaTeX Math", color = CatppuccinMocha.Text, fontSize = 13.sp) },
+            text = { Text("LaTeX Math", color = colors.text, fontSize = 13.sp) },
             onClick = { onInsertBlock(TextBlock(BlockId.new(), BlockTextStyle.PARAGRAPH, 0L, "$$  $$")) },
         )
         DropdownMenuItem(
-            text = { Text("Image Block", color = CatppuccinMocha.Text, fontSize = 13.sp) },
+            text = { Text("Image Block", color = colors.text, fontSize = 13.sp) },
             onClick = onInsertImage,
         )
         if (allowInsertInkCanvas) {
             DropdownMenuItem(
-                text = { Text("Ink Canvas", color = CatppuccinMocha.Text, fontSize = 13.sp) },
+                text = { Text("Ink Canvas", color = colors.text, fontSize = 13.sp) },
                 onClick = { onInsertBlock(InkCanvasBlock(BlockId.new(), 0L, CanvasId.new())) },
             )
         }
         DropdownMenuItem(
-            text = { Text("Link", color = CatppuccinMocha.Blue, fontSize = 13.sp) },
+            text = { Text("Link", color = colors.blue, fontSize = 13.sp) },
             onClick = onInsertLink,
         )
         if (onDeleteBlock != null) {
-            HorizontalDivider(color = CatppuccinMocha.Surface1)
+            HorizontalDivider(color = colors.surface1)
             DropdownMenuItem(
-                text = { Text("Delete Block", color = CatppuccinMocha.Red, fontSize = 13.sp) },
+                text = { Text("Delete Block", color = colors.danger, fontSize = 13.sp) },
                 onClick = onDeleteBlock,
             )
         }
@@ -901,6 +911,7 @@ private fun SlashMenuPopup(
     allowInsertInkCanvas: Boolean,
     onSelectIndex: (Int) -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     val commands = remember(popup.query, allowInsertInkCanvas) {
         BlockEditorReducer.matchingSlashCommands(popup.query, allowInsertInkCanvas = allowInsertInkCanvas)
     }
@@ -913,15 +924,15 @@ private fun SlashMenuPopup(
                 onClick = {},
             ),
         shape = RoundedCornerShape(8.dp),
-        color = CatppuccinMocha.Surface0,
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface2),
+        color = colors.surface0,
+        border = BorderStroke(1.dp, colors.surface2),
         shadowElevation = 6.dp,
     ) {
         Column(modifier = Modifier.padding(4.dp)) {
             if (commands.isEmpty()) {
                 Text(
                     text = "No matching commands",
-                    color = CatppuccinMocha.Overlay0,
+                    color = colors.overlay0,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                 )
@@ -932,7 +943,7 @@ private fun SlashMenuPopup(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (selected) CatppuccinMocha.Surface1 else Color.Transparent)
+                            .background(if (selected) colors.surface1 else Color.Transparent)
                             .clickable { onSelectIndex(index) }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -941,19 +952,19 @@ private fun SlashMenuPopup(
                         Column {
                             Text(
                                 text = cmd.label,
-                                color = if (selected) CatppuccinMocha.Mauve else CatppuccinMocha.Text,
+                                color = if (selected) colors.primary else colors.text,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
                                 text = cmd.description,
-                                color = CatppuccinMocha.Subtext0,
+                                color = colors.subtext0,
                                 fontSize = 11.sp,
                             )
                         }
                         Text(
                             text = "/${cmd.command}",
-                            color = CatppuccinMocha.Overlay1,
+                            color = colors.overlay1,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                         )
@@ -971,6 +982,7 @@ private fun LinkPickerPopup(
     onSelectIndex: (Int) -> Unit,
     onDrillIntoSections: (NoteId) -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     Surface(
         modifier = Modifier
             .widthIn(min = 260.dp, max = 380.dp)
@@ -980,8 +992,8 @@ private fun LinkPickerPopup(
                 onClick = {},
             ),
         shape = RoundedCornerShape(8.dp),
-        color = CatppuccinMocha.Surface0,
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface2),
+        color = colors.surface0,
+        border = BorderStroke(1.dp, colors.surface2),
         shadowElevation = 6.dp,
     ) {
         Column(modifier = Modifier.padding(4.dp)) {
@@ -993,7 +1005,7 @@ private fun LinkPickerPopup(
                 if (notes.isEmpty()) {
                     Text(
                         text = "No matching notes",
-                        color = CatppuccinMocha.Overlay0,
+                        color = colors.overlay0,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     )
@@ -1005,7 +1017,7 @@ private fun LinkPickerPopup(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (selected) CatppuccinMocha.Surface1 else Color.Transparent)
+                                .background(if (selected) colors.surface1 else Color.Transparent)
                                 .clickable { onSelectIndex(index) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1013,7 +1025,7 @@ private fun LinkPickerPopup(
                         ) {
                             Text(
                                 text = note.title.ifBlank { "Untitled" },
-                                color = if (selected) CatppuccinMocha.Lavender else CatppuccinMocha.Text,
+                                color = if (selected) colors.secondary else colors.text,
                                 fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1022,7 +1034,7 @@ private fun LinkPickerPopup(
                             if (hasHeadings) {
                                 Text(
                                     text = "Sections ›",
-                                    color = CatppuccinMocha.Blue,
+                                    color = colors.blue,
                                     fontSize = 11.sp,
                                     modifier = Modifier
                                         .clickable { onDrillIntoSections(note.id) }
@@ -1036,18 +1048,18 @@ private fun LinkPickerPopup(
                 val noteTitle = allNotes.firstOrNull { it.id == selectedNoteId }?.title.orEmpty()
                 Text(
                     text = "Sections in ${noteTitle.ifBlank { "Untitled" }}",
-                    color = CatppuccinMocha.Subtext0,
+                    color = colors.subtext0,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
-                HorizontalDivider(color = CatppuccinMocha.Surface1)
+                HorizontalDivider(color = colors.surface1)
                 val sections = remember(selectedNoteId, popup.query, allNotes) {
                     BlockEditorReducer.matchingLinkSections(selectedNoteId, popup.query, allNotes)
                 }
                 if (sections.isEmpty()) {
                     Text(
                         text = "No matching sections",
-                        color = CatppuccinMocha.Overlay0,
+                        color = colors.overlay0,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     )
@@ -1058,14 +1070,14 @@ private fun LinkPickerPopup(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (selected) CatppuccinMocha.Surface1 else Color.Transparent)
+                                .background(if (selected) colors.surface1 else Color.Transparent)
                                 .clickable { onSelectIndex(index) }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = "#".repeat(heading.level.coerceIn(1, 3)) + " " + heading.text,
-                                color = if (selected) CatppuccinMocha.Mauve else CatppuccinMocha.Text,
+                                color = if (selected) colors.primary else colors.text,
                                 fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1083,13 +1095,14 @@ private fun BacklinksFooter(
     backlinks: List<BacklinkRecord>,
     onNavigateLink: (NoteId, BlockId?) -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     var expanded by remember(backlinks.isNotEmpty()) { mutableStateOf(backlinks.isNotEmpty()) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        HorizontalDivider(color = CatppuccinMocha.Surface0, thickness = 1.dp)
+        HorizontalDivider(color = colors.surface0, thickness = 1.dp)
 
         Row(
             modifier = Modifier
@@ -1102,12 +1115,12 @@ private fun BacklinksFooter(
         ) {
             Text(
                 text = if (expanded) "▾" else "▸",
-                color = CatppuccinMocha.Overlay2,
+                color = colors.overlay2,
                 fontSize = 12.sp,
             )
             Text(
                 text = "Backlinks (${backlinks.size})",
-                color = CatppuccinMocha.Subtext0,
+                color = colors.subtext0,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -1117,7 +1130,7 @@ private fun BacklinksFooter(
             if (backlinks.isEmpty()) {
                 Text(
                     text = "No notes link here yet.",
-                    color = CatppuccinMocha.Overlay0,
+                    color = colors.overlay0,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(start = 18.dp),
                 )
@@ -1128,8 +1141,8 @@ private fun BacklinksFooter(
                             .fillMaxWidth()
                             .clickable { onNavigateLink(record.sourceNoteId, null) },
                         shape = RoundedCornerShape(8.dp),
-                        color = CatppuccinMocha.Surface0,
-                        border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+                        color = colors.surface0,
+                        border = BorderStroke(1.dp, colors.surface1),
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1137,14 +1150,14 @@ private fun BacklinksFooter(
                         ) {
                             Text(
                                 text = record.sourceTitle.ifBlank { "Untitled" },
-                                color = CatppuccinMocha.Blue,
+                                color = colors.blue,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                             if (record.snippet.isNotBlank()) {
                                 Text(
                                     text = record.snippet,
-                                    color = CatppuccinMocha.Subtext0,
+                                    color = colors.subtext0,
                                     fontSize = 12.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,

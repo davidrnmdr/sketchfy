@@ -55,7 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sketchfy.data.SearchHit
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyTheme
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
@@ -86,6 +86,7 @@ private fun QuickSearchModalContent(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     val textFieldState = remember { TextFieldState() }
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
@@ -131,7 +132,7 @@ private fun QuickSearchModalContent(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Crust.copy(alpha = 0.72f))
+            .background(colors.backdrop.copy(alpha = 0.72f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -181,8 +182,8 @@ private fun QuickSearchModalContent(
                     onClick = {},
                 ),
             shape = RoundedCornerShape(12.dp),
-            color = CatppuccinMocha.Mantle,
-            border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+            color = colors.panel,
+            border = BorderStroke(1.dp, colors.surface1),
             shadowElevation = 16.dp,
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -191,7 +192,7 @@ private fun QuickSearchModalContent(
                     focusRequester = focusRequester,
                 )
 
-                HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
+                HorizontalDivider(color = colors.surface1, thickness = 1.dp)
 
                 val queryText = textFieldState.text.toString()
                 if (hits.isEmpty()) {
@@ -219,7 +220,7 @@ private fun QuickSearchModalContent(
                     }
                 }
 
-                HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
+                HorizontalDivider(color = colors.surface1, thickness = 1.dp)
 
                 SearchFooterHints()
             }
@@ -232,6 +233,7 @@ private fun SearchInputBar(
     state: TextFieldState,
     focusRequester: FocusRequester,
 ) {
+    val colors = SketchfyTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -245,7 +247,7 @@ private fun SearchInputBar(
                 Text(
                     text = "Search notes and sections…",
                     style = TextStyle(
-                        color = CatppuccinMocha.Overlay0,
+                        color = colors.overlay0,
                         fontSize = 15.sp,
                     ),
                 )
@@ -257,10 +259,10 @@ private fun SearchInputBar(
                     .focusRequester(focusRequester),
                 lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = TextStyle(
-                    color = CatppuccinMocha.Text,
+                    color = colors.text,
                     fontSize = 15.sp,
                 ),
-                cursorBrush = SolidColor(CatppuccinMocha.Mauve),
+                cursorBrush = SolidColor(colors.primary),
             )
         }
         Spacer(modifier = Modifier.width(8.dp))
@@ -270,6 +272,7 @@ private fun SearchInputBar(
 
 @Composable
 private fun SearchEmptyState(isQueryBlank: Boolean) {
+    val colors = SketchfyTheme.colors
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -283,7 +286,7 @@ private fun SearchEmptyState(isQueryBlank: Boolean) {
                 "No matching Notes or Sections"
             },
             style = MaterialTheme.typography.bodyMedium,
-            color = CatppuccinMocha.Subtext0,
+            color = colors.subtext0,
         )
     }
 }
@@ -295,6 +298,7 @@ private fun SearchHitRow(
     onHover: () -> Unit,
     onClick: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     LaunchedEffect(isHovered) {
@@ -302,13 +306,13 @@ private fun SearchHitRow(
     }
 
     val isSection = hit.sectionId != null
-    val badgeColor = if (isSection) CatppuccinMocha.Blue else CatppuccinMocha.Mauve
+    val badgeColor = if (isSection) colors.blue else colors.primary
     val badgeLabel = if (isSection) "Section" else "Note"
 
     val backgroundColor = when {
-        isSelected -> CatppuccinMocha.Surface0
-        isHovered -> CatppuccinMocha.Base
-        else -> CatppuccinMocha.Mantle
+        isSelected -> colors.surface0
+        isHovered -> colors.background
+        else -> colors.panel
     }
 
     Column(
@@ -343,7 +347,7 @@ private fun SearchHitRow(
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (isSelected) CatppuccinMocha.Lavender else CatppuccinMocha.Text,
+                color = if (isSelected) colors.secondary else colors.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -353,7 +357,7 @@ private fun SearchHitRow(
             Text(
                 text = hit.snippet,
                 style = MaterialTheme.typography.bodySmall,
-                color = CatppuccinMocha.Subtext0,
+                color = colors.subtext0,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -363,10 +367,11 @@ private fun SearchHitRow(
 
 @Composable
 private fun SearchFooterHints() {
+    val colors = SketchfyTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(CatppuccinMocha.Base)
+            .background(colors.background)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -379,6 +384,7 @@ private fun SearchFooterHints() {
 
 @Composable
 private fun FooterHint(key: String, label: String) {
+    val colors = SketchfyTheme.colors
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -387,24 +393,25 @@ private fun FooterHint(key: String, label: String) {
         Text(
             text = label,
             fontSize = 11.sp,
-            color = CatppuccinMocha.Overlay0,
+            color = colors.overlay0,
         )
     }
 }
 
 @Composable
 private fun KeycapBadge(label: String) {
+    val colors = SketchfyTheme.colors
     Surface(
         shape = RoundedCornerShape(4.dp),
-        color = CatppuccinMocha.Surface0,
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+        color = colors.surface0,
+        border = BorderStroke(1.dp, colors.surface1),
     ) {
         Text(
             text = label,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             fontFamily = FontFamily.Monospace,
             fontSize = 11.sp,
-            color = CatppuccinMocha.Subtext0,
+            color = colors.subtext0,
         )
     }
 }

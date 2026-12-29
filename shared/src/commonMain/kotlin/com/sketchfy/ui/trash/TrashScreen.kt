@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyTheme
 
 @Composable
 fun TrashScreen(
@@ -46,6 +46,7 @@ fun TrashScreen(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     var pendingPurgeId by remember { mutableStateOf<NoteId?>(null) }
 
     LaunchedEffect(trashedNotes) {
@@ -57,14 +58,14 @@ fun TrashScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Base),
+            .background(colors.background),
     ) {
         TrashHeader(
             count = trashedNotes.size,
             onClose = onClose,
         )
 
-        HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
+        HorizontalDivider(color = colors.surface1, thickness = 1.dp)
 
         if (trashedNotes.isEmpty()) {
             TrashEmptyState(modifier = Modifier.weight(1f))
@@ -109,10 +110,11 @@ private fun TrashHeader(
     count: Int,
     onClose: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(CatppuccinMocha.Mantle)
+            .background(colors.panel)
             .padding(horizontal = 24.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -125,28 +127,28 @@ private fun TrashHeader(
                 text = "Trash",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = CatppuccinMocha.Text,
+                color = colors.text,
             )
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(CatppuccinMocha.Surface0)
+                    .background(colors.surface0)
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
                 Text(
                     text = "$count",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    color = CatppuccinMocha.Subtext0,
+                    color = colors.subtext0,
                 )
             }
         }
 
         TrashActionButton(
             label = "Close",
-            textColor = CatppuccinMocha.Subtext0,
-            backgroundColor = CatppuccinMocha.Surface0,
-            borderColor = CatppuccinMocha.Surface1,
+            textColor = colors.subtext0,
+            backgroundColor = colors.surface0,
+            borderColor = colors.surface1,
             onClick = onClose,
         )
     }
@@ -154,6 +156,7 @@ private fun TrashHeader(
 
 @Composable
 private fun TrashEmptyState(modifier: Modifier = Modifier) {
+    val colors = SketchfyTheme.colors
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -165,13 +168,13 @@ private fun TrashEmptyState(modifier: Modifier = Modifier) {
             text = "Trash is empty",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
-            color = CatppuccinMocha.Text,
+            color = colors.text,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = "Deleted notes appear here so you can restore them or remove them permanently.",
             style = MaterialTheme.typography.bodySmall,
-            color = CatppuccinMocha.Overlay0,
+            color = colors.overlay0,
         )
     }
 }
@@ -185,13 +188,14 @@ private fun TrashNoteRow(
     onCancelPurge: () -> Unit,
     onConfirmPurge: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
-        color = CatppuccinMocha.Mantle,
+        color = colors.panel,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isConfirmingPurge) CatppuccinMocha.Red.copy(alpha = 0.6f) else CatppuccinMocha.Surface1,
+            color = if (isConfirmingPurge) colors.danger.copy(alpha = 0.6f) else colors.surface1,
         ),
     ) {
         Row(
@@ -206,7 +210,7 @@ private fun TrashNoteRow(
                     text = note.title.ifBlank { "Untitled Note" },
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
-                    color = CatppuccinMocha.Text,
+                    color = colors.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -216,7 +220,7 @@ private fun TrashNoteRow(
                 Text(
                     text = blockLabel,
                     style = MaterialTheme.typography.bodySmall,
-                    color = CatppuccinMocha.Overlay0,
+                    color = colors.overlay0,
                 )
             }
 
@@ -227,31 +231,31 @@ private fun TrashNoteRow(
                 if (isConfirmingPurge) {
                     TrashActionButton(
                         label = "Cancel",
-                        textColor = CatppuccinMocha.Subtext0,
-                        backgroundColor = CatppuccinMocha.Surface0,
-                        borderColor = CatppuccinMocha.Surface1,
+                        textColor = colors.subtext0,
+                        backgroundColor = colors.surface0,
+                        borderColor = colors.surface1,
                         onClick = onCancelPurge,
                     )
                     TrashActionButton(
                         label = "Confirm Delete?",
-                        textColor = CatppuccinMocha.Crust,
-                        backgroundColor = CatppuccinMocha.Red,
-                        borderColor = CatppuccinMocha.Red,
+                        textColor = colors.backdrop,
+                        backgroundColor = colors.danger,
+                        borderColor = colors.danger,
                         onClick = onConfirmPurge,
                     )
                 } else {
                     TrashActionButton(
                         label = "Restore",
-                        textColor = CatppuccinMocha.Green,
-                        backgroundColor = CatppuccinMocha.Green.copy(alpha = 0.14f),
-                        borderColor = CatppuccinMocha.Green.copy(alpha = 0.4f),
+                        textColor = colors.success,
+                        backgroundColor = colors.success.copy(alpha = 0.14f),
+                        borderColor = colors.success.copy(alpha = 0.4f),
                         onClick = onRestore,
                     )
                     TrashActionButton(
                         label = "Delete Permanently",
-                        textColor = CatppuccinMocha.Red,
-                        backgroundColor = CatppuccinMocha.Red.copy(alpha = 0.12f),
-                        borderColor = CatppuccinMocha.Red.copy(alpha = 0.35f),
+                        textColor = colors.danger,
+                        backgroundColor = colors.danger.copy(alpha = 0.12f),
+                        borderColor = colors.danger.copy(alpha = 0.35f),
                         onClick = onRequestPurge,
                     )
                 }

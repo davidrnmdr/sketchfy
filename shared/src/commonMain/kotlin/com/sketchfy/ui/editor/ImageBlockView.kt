@@ -41,7 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sketchfy.data.ImageAssetStore
 import com.sketchfy.domain.model.ImageBlock
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
@@ -94,6 +94,7 @@ fun ImageBlockView(
             }
     }
 
+    val colors = SketchfyTheme.colors
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -104,26 +105,26 @@ fun ImageBlockView(
                 wasFocused = focusState.hasFocus
             },
         shape = RoundedCornerShape(8.dp),
-        color = CatppuccinMocha.Mantle,
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface0),
+        color = colors.panel,
+        border = BorderStroke(1.dp, colors.surface0),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(CatppuccinMocha.Crust)
+                    .background(colors.backdrop)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "${block.widthPx} × ${block.heightPx} · ${block.mimeType.removePrefix("image/").uppercase()}",
-                    color = CatppuccinMocha.Subtext0,
+                    color = colors.subtext0,
                     fontSize = 12.sp,
                 )
                 Text(
                     text = "Delete",
-                    color = CatppuccinMocha.Overlay1,
+                    color = colors.overlay1,
                     fontSize = 12.sp,
                     modifier = Modifier
                         .clickable(onClick = onDelete)
@@ -131,7 +132,7 @@ fun ImageBlockView(
                 )
             }
 
-            HorizontalDivider(thickness = 1.dp, color = CatppuccinMocha.Surface0)
+            HorizontalDivider(thickness = 1.dp, color = colors.surface0)
 
             val loadedBitmap = bitmap
             if (loadedBitmap != null) {
@@ -158,18 +159,18 @@ fun ImageBlockView(
                         .padding(10.dp)
                         .height(140.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(CatppuccinMocha.Surface0),
+                        .background(colors.surface0),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "Image unavailable (${block.widthPx} × ${block.heightPx})",
-                        color = CatppuccinMocha.Subtext0,
+                        color = colors.subtext0,
                         fontSize = 13.sp,
                     )
                 }
             }
 
-            HorizontalDivider(thickness = 1.dp, color = CatppuccinMocha.Surface0)
+            HorizontalDivider(thickness = 1.dp, color = colors.surface0)
 
             BasicTextField(
                 state = captionState,
@@ -177,17 +178,17 @@ fun ImageBlockView(
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 textStyle = TextStyle(
-                    color = CatppuccinMocha.Subtext1,
+                    color = colors.subtext1,
                     fontSize = 13.sp,
                 ),
-                cursorBrush = SolidColor(CatppuccinMocha.Mauve),
+                cursorBrush = SolidColor(colors.primary),
                 lineLimits = TextFieldLineLimits.SingleLine,
                 decorator = { innerTextField ->
                     Box(modifier = Modifier.fillMaxWidth()) {
                         if (captionState.text.isEmpty()) {
                             Text(
                                 text = "Add a caption...",
-                                color = CatppuccinMocha.Overlay0,
+                                color = colors.overlay0,
                                 fontSize = 13.sp,
                             )
                         }

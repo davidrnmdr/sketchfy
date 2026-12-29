@@ -38,7 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyTheme
 
 private val ExpandedSidebarWidth = 260.dp
 private val CollapsedSidebarWidth = 48.dp
@@ -60,17 +60,18 @@ fun NoteTreeSidebar(
     onToggleExpand: (NoteId) -> Unit = {},
     allNotes: List<Note> = nodes.map { it.note },
     syncStatusLabel: String? = null,
-    syncStatusColor: Color = CatppuccinMocha.Blue,
+    syncStatusColor: Color = SketchfyTheme.colors.blue,
     onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     var collapsed by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
             .width(if (collapsed) CollapsedSidebarWidth else ExpandedSidebarWidth)
             .fillMaxHeight()
-            .background(CatppuccinMocha.Mantle),
+            .background(colors.panel),
     ) {
         SidebarHeader(
             collapsed = collapsed,
@@ -78,7 +79,7 @@ fun NoteTreeSidebar(
             onCreateRootNote = { onCreateNote(null) },
         )
 
-        HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
+        HorizontalDivider(color = colors.surface1, thickness = 1.dp)
 
         if (collapsed) {
             Spacer(modifier = Modifier.weight(1f))
@@ -112,7 +113,7 @@ fun NoteTreeSidebar(
                 }
             }
 
-            HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
+            HorizontalDivider(color = colors.surface1, thickness = 1.dp)
 
             SidebarFooter(
                 trashedCount = trashedCount,
@@ -134,6 +135,7 @@ private fun SidebarHeader(
     onToggleCollapse: () -> Unit,
     onCreateRootNote: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -147,7 +149,7 @@ private fun SidebarHeader(
                 text = "Notes",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = CatppuccinMocha.Text,
+                color = colors.text,
             )
         }
         Row(
@@ -157,13 +159,13 @@ private fun SidebarHeader(
             if (!collapsed) {
                 SmallIconButton(
                     label = "+",
-                    contentColor = CatppuccinMocha.Mauve,
+                    contentColor = colors.primary,
                     onClick = onCreateRootNote,
                 )
             }
             SmallIconButton(
                 label = if (collapsed) "›" else "‹",
-                contentColor = CatppuccinMocha.Subtext0,
+                contentColor = colors.subtext0,
                 onClick = onToggleCollapse,
             )
         }
@@ -181,14 +183,15 @@ private fun NoteTreeRow(
     onReparent: (NoteId?) -> Unit,
     onTrash: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     var menuExpanded by remember { mutableStateOf(false) }
     var showReparentTargets by remember { mutableStateOf(false) }
 
     val rowBackground = when {
-        isActive -> CatppuccinMocha.Surface0
-        isHovered -> CatppuccinMocha.Surface0.copy(alpha = 0.55f)
+        isActive -> colors.surface0
+        isHovered -> colors.surface0.copy(alpha = 0.55f)
         else -> Color.Transparent
     }
 
@@ -220,7 +223,7 @@ private fun NoteTreeRow(
                 Text(
                     text = if (node.isExpanded) "▾" else "▸",
                     style = MaterialTheme.typography.labelSmall,
-                    color = CatppuccinMocha.Overlay2,
+                    color = colors.overlay2,
                 )
             }
         }
@@ -230,7 +233,7 @@ private fun NoteTreeRow(
         Text(
             text = node.note.title.ifBlank { "Untitled" },
             style = MaterialTheme.typography.bodyMedium,
-            color = if (isActive) CatppuccinMocha.Mauve else CatppuccinMocha.Text,
+            color = if (isActive) colors.primary else colors.text,
             fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -240,14 +243,14 @@ private fun NoteTreeRow(
         if (isHovered || isActive || menuExpanded) {
             SmallIconButton(
                 label = "+",
-                contentColor = CatppuccinMocha.Subtext0,
+                contentColor = colors.subtext0,
                 onClick = onCreateChild,
             )
 
             Box {
                 SmallIconButton(
                     label = "⋮",
-                    contentColor = CatppuccinMocha.Subtext0,
+                    contentColor = colors.subtext0,
                     onClick = {
                         showReparentTargets = false
                         menuExpanded = true
@@ -297,34 +300,35 @@ private fun NoteContextMenu(
     onReparent: (NoteId?) -> Unit,
     onTrash: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        containerColor = CatppuccinMocha.Surface0,
+        containerColor = colors.surface0,
     ) {
         if (!showReparentTargets) {
             DropdownMenuItem(
-                text = { Text("New child note", color = CatppuccinMocha.Text) },
+                text = { Text("New child note", color = colors.text) },
                 onClick = onCreateChild,
             )
             DropdownMenuItem(
-                text = { Text("Move to…", color = CatppuccinMocha.Text) },
+                text = { Text("Move to…", color = colors.text) },
                 onClick = onOpenReparentTargets,
             )
-            HorizontalDivider(color = CatppuccinMocha.Surface1)
+            HorizontalDivider(color = colors.surface1)
             DropdownMenuItem(
-                text = { Text("Move to Trash", color = CatppuccinMocha.Red) },
+                text = { Text("Move to Trash", color = colors.danger) },
                 onClick = onTrash,
             )
         } else {
             DropdownMenuItem(
-                text = { Text("← Back", color = CatppuccinMocha.Subtext0) },
+                text = { Text("← Back", color = colors.subtext0) },
                 onClick = onBackFromReparent,
             )
-            HorizontalDivider(color = CatppuccinMocha.Surface1)
+            HorizontalDivider(color = colors.surface1)
             if (note.parentNoteId != null && canReparent(allNotes, note.id, null)) {
                 DropdownMenuItem(
-                    text = { Text("Root level", color = CatppuccinMocha.Lavender) },
+                    text = { Text("Root level", color = colors.secondary) },
                     onClick = { onReparent(null) },
                 )
             }
@@ -333,7 +337,7 @@ private fun NoteContextMenu(
             }
             if (candidates.isEmpty() && note.parentNoteId == null) {
                 DropdownMenuItem(
-                    text = { Text("No valid targets", color = CatppuccinMocha.Overlay0) },
+                    text = { Text("No valid targets", color = colors.overlay0) },
                     onClick = onBackFromReparent,
                     enabled = false,
                 )
@@ -343,7 +347,7 @@ private fun NoteContextMenu(
                         text = {
                             Text(
                                 text = candidate.title.ifBlank { "Untitled" },
-                                color = CatppuccinMocha.Text,
+                                color = colors.text,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -367,6 +371,7 @@ private fun SidebarFooter(
     syncStatusLabel: String?,
     syncStatusColor: Color,
 ) {
+    val colors = SketchfyTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -376,7 +381,7 @@ private fun SidebarFooter(
         FooterRowButton(label = "Graph", onClick = onOpenGraph)
         FooterRowButton(
             label = if (trashedCount > 0) "Trash ($trashedCount)" else "Trash",
-            accentColor = if (trashedCount > 0) CatppuccinMocha.Subtext1 else CatppuccinMocha.Subtext0,
+            accentColor = if (trashedCount > 0) colors.subtext1 else colors.subtext0,
             onClick = onOpenTrash,
         )
         FooterRowButton(label = "? Shortcuts", onClick = onOpenHelp)
@@ -397,6 +402,7 @@ private fun SyncFooterRowButton(
     statusColor: Color,
     onClick: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
 
@@ -404,7 +410,7 @@ private fun SyncFooterRowButton(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .background(if (isHovered) CatppuccinMocha.Surface0 else Color.Transparent)
+            .background(if (isHovered) colors.surface0 else Color.Transparent)
             .hoverable(interactionSource)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -446,6 +452,7 @@ private fun CollapsedFooter(
     onSyncNow: () -> Unit,
     syncStatusColor: Color,
 ) {
+    val colors = SketchfyTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -453,11 +460,11 @@ private fun CollapsedFooter(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        SmallIconButton(label = "◎", contentColor = CatppuccinMocha.Subtext0, onClick = onOpenGraph)
-        SmallIconButton(label = "⌫", contentColor = CatppuccinMocha.Subtext0, onClick = onOpenTrash)
-        SmallIconButton(label = "?", contentColor = CatppuccinMocha.Subtext0, onClick = onOpenHelp)
+        SmallIconButton(label = "◎", contentColor = colors.subtext0, onClick = onOpenGraph)
+        SmallIconButton(label = "⌫", contentColor = colors.subtext0, onClick = onOpenTrash)
+        SmallIconButton(label = "?", contentColor = colors.subtext0, onClick = onOpenHelp)
         if (onOpenSettings != null) {
-            SmallIconButton(label = "⚙", contentColor = CatppuccinMocha.Subtext0, onClick = onOpenSettings)
+            SmallIconButton(label = "⚙", contentColor = colors.subtext0, onClick = onOpenSettings)
         }
         SmallIconButton(label = "↻", contentColor = syncStatusColor, onClick = onSyncNow)
     }
@@ -466,9 +473,10 @@ private fun CollapsedFooter(
 @Composable
 private fun FooterRowButton(
     label: String,
-    accentColor: Color = CatppuccinMocha.Subtext0,
+    accentColor: Color = SketchfyTheme.colors.subtext0,
     onClick: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
 
@@ -476,7 +484,7 @@ private fun FooterRowButton(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .background(if (isHovered) CatppuccinMocha.Surface0 else Color.Transparent)
+            .background(if (isHovered) colors.surface0 else Color.Transparent)
             .hoverable(interactionSource)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -498,6 +506,7 @@ private fun SmallIconButton(
     contentColor: Color,
     onClick: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
 
@@ -505,7 +514,7 @@ private fun SmallIconButton(
         modifier = Modifier
             .size(24.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(if (isHovered) CatppuccinMocha.Surface1 else Color.Transparent)
+            .background(if (isHovered) colors.surface1 else Color.Transparent)
             .hoverable(interactionSource)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,

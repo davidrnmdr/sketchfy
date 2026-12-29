@@ -72,21 +72,13 @@ import androidx.compose.ui.unit.sp
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.ink.geometry.RectF
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyColors
+import com.sketchfy.ui.theme.SketchfyTheme
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.pow
-
-private val BlobAccentPalette = listOf(
-    CatppuccinMocha.Mauve,
-    CatppuccinMocha.Blue,
-    CatppuccinMocha.Teal,
-    CatppuccinMocha.Peach,
-    CatppuccinMocha.Pink,
-    CatppuccinMocha.Green,
-)
 
 private const val MAX_FRAME_DT_SEC = 0.05f
 private const val MORPH_SMOOTHING_RATE = 10f
@@ -160,6 +152,10 @@ fun BlobGraphScreen(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
+    val accentPalette = remember(colors) {
+        listOf(colors.primary, colors.blue, colors.teal, colors.warm, colors.pink, colors.success)
+    }
     var mode by remember { mutableStateOf(GraphMode.GLOBAL) }
     var collapsedIds by remember { mutableStateOf<Set<NoteId>>(emptySet()) }
     var camera by remember { mutableStateOf(GraphCamera()) }
@@ -179,8 +175,8 @@ fun BlobGraphScreen(
     val scene = remember(projection) {
         BlobGraphLayoutEngine.layout(projection.first, projection.second)
     }
-    val accentByNoteId = remember(projection.first) {
-        assignAccentColors(projection.first)
+    val accentByNoteId = remember(projection.first, accentPalette) {
+        assignAccentColors(projection.first, accentPalette)
     }
     val effectiveHoveredId = remember(hoveredNoteId, scene.blobs) {
         hoveredNoteId?.takeIf { id -> scene.blobs.any { it.id == id } }
@@ -335,7 +331,7 @@ fun BlobGraphScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Crust)
+            .background(colors.backdrop)
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
@@ -491,7 +487,7 @@ fun BlobGraphScreen(
             }) {
                 // 1. Render fluid blobs outer-to-inner
                 for (blob in animatedBlobs) {
-                    val accent = accentByNoteId[blob.id] ?: CatppuccinMocha.Mauve
+                    val accent = accentByNoteId[blob.id] ?: colors.primary
                     val isHovered = blob.id == effectiveHoveredId
                     val isActive = blob.id == activeNoteId
                     val dimAlpha = if (highlightedIds == null || blob.id in highlightedIds) {
@@ -526,7 +522,7 @@ fun BlobGraphScreen(
                     val sourceContour = contourCache[edge.sourceId] ?: continue
                     val targetContour = contourCache[edge.targetId] ?: continue
                     val fanOffset = if (edgeIndex < edgeFanOffsets.size) edgeFanOffsets[edgeIndex] else 0f
-                    val sourceAccent = accentByNoteId[edge.sourceId] ?: CatppuccinMocha.Mauve
+                    val sourceAccent = accentByNoteId[edge.sourceId] ?: colors.primary
                     drawLinkEdge(
                         edge = edge,
                         source = source,
@@ -541,6 +537,7 @@ fun BlobGraphScreen(
                         densityScale = densityScale,
                         path = scratchPath,
                         countLayout = badgeLayouts.linkCounts[edge.linkCount],
+                        colors = colors,
                     )
                 }
 
@@ -553,7 +550,7 @@ fun BlobGraphScreen(
                     }
                     drawBlobBadges(
                         blob = blob,
-                        accent = accentByNoteId[blob.id] ?: CatppuccinMocha.Mauve,
+                        accent = accentByNoteId[blob.id] ?: colors.primary,
                         isHovered = false,
                         isActive = blob.id == activeNoteId,
                         dimAlpha = if (highlightedIds == null || blob.id in highlightedIds) {
@@ -564,18 +561,20 @@ fun BlobGraphScreen(
                         zoom = safeZoom,
                         densityScale = densityScale,
                         badgeLayouts = badgeLayouts,
+                        colors = colors,
                     )
                 }
                 hoveredBlob?.let { blob ->
                     drawBlobBadges(
                         blob = blob,
-                        accent = accentByNoteId[blob.id] ?: CatppuccinMocha.Mauve,
+                        accent = accentByNoteId[blob.id] ?: colors.primary,
                         isHovered = true,
                         isActive = blob.id == activeNoteId,
                         dimAlpha = 1f,
                         zoom = safeZoom,
                         densityScale = densityScale,
                         badgeLayouts = badgeLayouts,
+                        colors = colors,
                     )
                 }
             }
@@ -602,11 +601,14 @@ fun BlobGraphScreen(
     }
 }
 
-private fun assignAccentColors(roots: List<LayoutTreeNode>): Map<NoteId, Color> {
+private fun assignAccentColors(
+    roots: List<LayoutTreeNode>,
+    accentPalette: List<Color>,
+): Map<NoteId, Color> {
     val result = HashMap<NoteId, Color>()
     fun walk(node: LayoutTreeNode, rootIndex: Int) {
-        val colorIndex = (rootIndex + node.depth) % BlobAccentPalette.size
-        result[node.id] = BlobAccentPalette[colorIndex]
+        val colorIndex = (rootIndex + node.depth) % accentPalette.size
+        result[node.id] = accentPalette[colorIndex]
         for (child in node.children) {
             walk(child, rootIndex)
         }
@@ -815,6 +817,7 @@ private fun DrawScope.drawLinkEdge(
     densityScale: Float,
     path: Path,
     countLayout: TextLayoutResult?,
+    colors: SketchfyColors,
 ) {
     val anchors = BlobGraphLayoutEngine.resolveEdgeMarginAnchors(
         source = source,
@@ -915,7 +918,7 @@ private fun DrawScope.drawLinkEdge(
         val corner = CornerRadius(pillH * 0.5f, pillH * 0.5f)
 
         drawRoundRect(
-            color = CatppuccinMocha.Surface0.copy(alpha = 0.95f * dimAlpha),
+            color = colors.surface0.copy(alpha = 0.95f * dimAlpha),
             topLeft = topLeft,
             size = pillSize,
             cornerRadius = corner,
@@ -929,7 +932,7 @@ private fun DrawScope.drawLinkEdge(
         )
         drawDensityScaledText(
             layout = countLayout,
-            color = CatppuccinMocha.Text.copy(alpha = dimAlpha),
+            color = colors.text.copy(alpha = dimAlpha),
             left = topLeft.x + (pillW - textWidthDp) * 0.5f,
             top = topLeft.y + (pillH - textHeightDp) * 0.5f,
             densityScale = densityScale,
@@ -946,10 +949,11 @@ private fun DrawScope.drawBlobBadges(
     zoom: Float,
     densityScale: Float,
     badgeLayouts: PreMeasuredBadgeLayouts,
+    colors: SketchfyColors,
 ) {
     val titleRect = GraphHitTester.titleBadgeRect(blob)
-    val titleBg = if (isHovered || isActive) CatppuccinMocha.Surface0 else CatppuccinMocha.Mantle
-    val titleBorder = if (isHovered || isActive) accent else CatppuccinMocha.Surface2
+    val titleBg = if (isHovered || isActive) colors.surface0 else colors.panel
+    val titleBorder = if (isHovered || isActive) accent else colors.surface2
     val borderStroke = (1.2f / zoom).coerceIn(0.9f, 2.8f)
 
     badgeLayouts.titlesByNoteId[blob.id]?.let { titleLayout ->
@@ -959,7 +963,7 @@ private fun DrawScope.drawBlobBadges(
             borderColor = titleBorder.copy(alpha = (if (isHovered || isActive) 0.95f else 0.8f) * dimAlpha),
             borderWidth = borderStroke,
             textLayout = titleLayout,
-            textColor = CatppuccinMocha.Text.copy(alpha = dimAlpha),
+            textColor = colors.text.copy(alpha = dimAlpha),
             densityScale = densityScale,
         )
     }
@@ -970,17 +974,17 @@ private fun DrawScope.drawBlobBadges(
     val collapseBg = if (blob.isCollapsed) {
         accent.copy(alpha = 0.22f * dimAlpha)
     } else {
-        CatppuccinMocha.Surface0.copy(alpha = 0.94f * dimAlpha)
+        colors.surface0.copy(alpha = 0.94f * dimAlpha)
     }
     val collapseBorder = if (blob.isCollapsed || isHovered) {
         accent.copy(alpha = 0.92f * dimAlpha)
     } else {
-        CatppuccinMocha.Surface2.copy(alpha = 0.85f * dimAlpha)
+        colors.surface2.copy(alpha = 0.85f * dimAlpha)
     }
     val collapseTextColor = if (blob.isCollapsed) {
         accent.copy(alpha = dimAlpha)
     } else {
-        CatppuccinMocha.Subtext1.copy(alpha = dimAlpha)
+        colors.subtext1.copy(alpha = dimAlpha)
     }
 
     drawBadgePill(
@@ -1070,6 +1074,7 @@ private fun FloatingGraphTopBar(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     val barInteractionSource = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier.clickable(
@@ -1078,8 +1083,8 @@ private fun FloatingGraphTopBar(
             onClick = {},
         ),
         shape = RoundedCornerShape(12.dp),
-        color = CatppuccinMocha.Mantle.copy(alpha = 0.94f),
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+        color = colors.panel.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, colors.surface1),
         shadowElevation = 8.dp,
     ) {
         Row(
@@ -1090,7 +1095,7 @@ private fun FloatingGraphTopBar(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(CatppuccinMocha.Crust)
+                    .background(colors.backdrop)
                     .padding(2.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -1108,17 +1113,17 @@ private fun FloatingGraphTopBar(
 
             GraphToolbarButton(
                 label = "Fit View",
-                textColor = CatppuccinMocha.Subtext1,
-                backgroundColor = CatppuccinMocha.Surface0,
-                borderColor = CatppuccinMocha.Surface1,
+                textColor = colors.subtext1,
+                backgroundColor = colors.surface0,
+                borderColor = colors.surface1,
                 onClick = onFitView,
             )
 
             GraphToolbarButton(
                 label = "Close",
-                textColor = CatppuccinMocha.Mauve,
-                backgroundColor = CatppuccinMocha.Mauve.copy(alpha = 0.14f),
-                borderColor = CatppuccinMocha.Mauve.copy(alpha = 0.45f),
+                textColor = colors.primary,
+                backgroundColor = colors.primary.copy(alpha = 0.14f),
+                borderColor = colors.primary.copy(alpha = 0.45f),
                 onClick = onClose,
             )
         }
@@ -1131,20 +1136,21 @@ private fun ModeSegmentButton(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     Surface(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(6.dp),
-        color = if (selected) CatppuccinMocha.Mauve.copy(alpha = 0.22f) else Color.Transparent,
-        border = if (selected) BorderStroke(1.dp, CatppuccinMocha.Mauve.copy(alpha = 0.55f)) else null,
+        color = if (selected) colors.primary.copy(alpha = 0.22f) else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, colors.primary.copy(alpha = 0.55f)) else null,
     ) {
         Text(
             text = label,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) CatppuccinMocha.Mauve else CatppuccinMocha.Subtext0,
+            color = if (selected) colors.primary else colors.subtext0,
         )
     }
 }
@@ -1182,6 +1188,7 @@ private fun GraphEmptyState(
     onSwitchToGlobal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     Column(
         modifier = modifier.padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1195,7 +1202,7 @@ private fun GraphEmptyState(
             },
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
-            color = CatppuccinMocha.Text,
+            color = colors.text,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
@@ -1205,15 +1212,15 @@ private fun GraphEmptyState(
                 "Create notes and add [[wiki-links]] to see nested Blobs and connections."
             },
             style = MaterialTheme.typography.bodySmall,
-            color = CatppuccinMocha.Subtext0,
+            color = colors.subtext0,
         )
         if (mode == GraphMode.LOCAL) {
             Spacer(modifier = Modifier.height(14.dp))
             GraphToolbarButton(
                 label = "Switch to Global",
-                textColor = CatppuccinMocha.Mauve,
-                backgroundColor = CatppuccinMocha.Mauve.copy(alpha = 0.16f),
-                borderColor = CatppuccinMocha.Mauve.copy(alpha = 0.45f),
+                textColor = colors.primary,
+                backgroundColor = colors.primary.copy(alpha = 0.16f),
+                borderColor = colors.primary.copy(alpha = 0.45f),
                 onClick = onSwitchToGlobal,
             )
         }
