@@ -47,3 +47,7 @@ _Avoid_: Mind Map, Network View
 **Blob**:
 A fluid, softly undulating organic contour shape in the **Graph** representing a parent **Note** and enclosing its child **Notes** (and nested inner **Blobs**), collapsible into a single node.
 _Avoid_: Circle, Cluster, Group, Venn Ring
+
+**Theme**:
+A named set of colors and light-or-dark polarity that defines the visual appearance across **Notes**, **Ink Canvases**, and the **Graph** — either built-in or user-defined.
+_Avoid_: Color Scheme, Palette, Skin
