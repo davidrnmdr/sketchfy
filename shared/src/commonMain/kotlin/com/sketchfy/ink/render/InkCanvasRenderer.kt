@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.InkCanvasData
 import com.sketchfy.domain.model.PaperBackground
 import com.sketchfy.domain.model.Stroke
@@ -26,7 +27,8 @@ import com.sketchfy.domain.model.StrokeId
 import com.sketchfy.domain.model.StrokeTool
 import com.sketchfy.ink.geometry.RectF
 import com.sketchfy.ink.geometry.StrokeGeometry
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyColors
+import com.sketchfy.ui.theme.toComposeColors
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -55,6 +57,13 @@ private const val VERTICAL_DIVIDER_STROKE_WIDTH: Float = 2f
 private val A4_DASH_EFFECT by lazy { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
 private val LASSO_DASH_EFFECT by lazy { PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f) }
 private val SELECTION_DASH_EFFECT by lazy { PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f) }
+
+/**
+ * Resolves a [Stroke]'s render color from the active **Theme** using its semantic role,
+ * falling back to its stored raw ARGB for legacy strokes with `colorRole == null`.
+ */
+fun resolveStrokeColor(stroke: Stroke, colors: SketchfyColors): Color =
+    stroke.colorRole?.let(colors::colorFor) ?: Color(stroke.colorArgb)
 
 /**
  * Dark-paper stroke ordering: partitions Highlighters strictly BEFORE Pens
@@ -170,17 +179,22 @@ class InkBandCache(
     private var lastStrokesRef: List<Stroke>? = null
     private var lastStrokesById: Map<StrokeId, Stroke> = emptyMap()
     private var lastBackground: PaperBackground? = null
+    private var lastColors: SketchfyColors? = null
     private var lastLogicalWidth: Float = -1f
     private var lastLogicalHeight: Float = -1f
     private var lastEffectiveScale: Float = -1f
 
     /**
-     * Synchronizes cache state against [canvas] and [renderScale], evicting only affected bands.
-     * Takes an O(1) zero-allocation fast path when [canvas.strokes] is the same list reference
-     * and paper dimensions/background/quantized scale are unchanged.
-     * Returns the set of band indices invalidated by this sync.
+     * Synchronizes cache state against [canvas], [renderScale], and active [colors],
+     * evicting only affected bands. Takes an O(1) zero-allocation fast path when
+     * [canvas.strokes] is the same list reference and paper dimensions/background/theme/scale
+     * are unchanged. Returns the set of band indices invalidated by this sync.
      */
-    fun sync(canvas: InkCanvasData, renderScale: Float): Set<Int> {
+    fun sync(
+        canvas: InkCanvasData,
+        renderScale: Float,
+        colors: SketchfyColors = BuiltInThemes.CatppuccinMocha.toComposeColors(),
+    ): Set<Int> {
         if (canvas.logicalWidth <= 0f || canvas.logicalHeight <= 0f) {
             clear()
             return emptySet()
@@ -191,12 +205,14 @@ class InkBandCache(
 
         if (!initialized ||
             lastBackground != canvas.background ||
+            lastColors != colors ||
             lastLogicalWidth != canvas.logicalWidth ||
             lastEffectiveScale != effectiveScale
         ) {
             bands.clear()
             initialized = true
             lastBackground = canvas.background
+            lastColors = colors
             lastLogicalWidth = canvas.logicalWidth
             lastLogicalHeight = canvas.logicalHeight
             lastEffectiveScale = effectiveScale
@@ -262,6 +278,7 @@ class InkBandCache(
         lastStrokesRef = null
         lastStrokesById = emptyMap()
         lastBackground = null
+        lastColors = null
         lastLogicalWidth = -1f
         lastLogicalHeight = -1f
         lastEffectiveScale = -1f
@@ -270,6 +287,7 @@ class InkBandCache(
     internal fun getOrRenderBand(
         bandIndex: Int,
         canvas: InkCanvasData,
+        colors: SketchfyColors,
         density: Density,
         layoutDirection: LayoutDirection,
         orderedStrokesProvider: () -> List<Pair<Stroke, RectF>>,
@@ -313,10 +331,11 @@ class InkBandCache(
                         logicalHeight = canvas.logicalHeight,
                         bandTop = bandTop,
                         bandBottom = bandTop + currentBandHeight,
+                        colors = colors,
                     )
                     for ((stroke, bounds) in orderedStrokesProvider()) {
                         if (bounds.intersects(bandRect)) {
-                            drawStroke(stroke)
+                            drawStroke(stroke, colors)
                         }
                     }
                 }
@@ -351,7 +370,7 @@ class InkBandCache(
 }
 
 /**
- * Renders the Catppuccin Mocha dark-paper canvas, offscreen-cached stroke bands,
+ * Renders the **Ink Canvas** paper in the active **Theme**, offscreen-cached stroke bands,
  * live [activeStroke], selection boxes, [lassoPolygon], and [verticalDividerY].
  */
 fun DrawScope.drawInkCanvas(
@@ -364,15 +383,16 @@ fun DrawScope.drawInkCanvas(
     selectedStrokeIds: Set<StrokeId> = emptySet(),
     visibleTopLogical: Float = 0f,
     visibleBottomLogical: Float = canvas.logicalHeight,
+    colors: SketchfyColors = BuiltInThemes.CatppuccinMocha.toComposeColors(),
 ) {
     if (canvas.logicalWidth <= 0f || canvas.logicalHeight <= 0f || scale <= 0f) return
 
-    bandCache.sync(canvas, scale)
+    bandCache.sync(canvas, scale, colors)
 
     val canvasWidthPx = canvas.logicalWidth * scale
     val canvasHeightPx = canvas.logicalHeight * scale
     drawRect(
-        color = CatppuccinMocha.Mantle,
+        color = colors.panel,
         topLeft = Offset.Zero,
         size = Size(canvasWidthPx, canvasHeightPx),
     )
@@ -397,6 +417,7 @@ fun DrawScope.drawInkCanvas(
         val bitmap = bandCache.getOrRenderBand(
             bandIndex = bandIndex,
             canvas = canvas,
+            colors = colors,
             density = this,
             layoutDirection = layoutDirection,
             orderedStrokesProvider = strokesProvider,
@@ -417,17 +438,17 @@ fun DrawScope.drawInkCanvas(
 
     scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero) {
         if (activeStroke != null) {
-            drawStroke(activeStroke)
+            drawStroke(activeStroke, colors)
         }
         if (selectedStrokeIds.isNotEmpty()) {
-            drawSelectionBoxes(canvas.strokes, selectedStrokeIds)
+            drawSelectionBoxes(canvas.strokes, selectedStrokeIds, colors)
         }
         if (lassoPolygon.size >= 2) {
-            drawLassoPolygon(lassoPolygon)
+            drawLassoPolygon(lassoPolygon, colors)
         }
         if (verticalDividerY != null) {
             drawLine(
-                color = CatppuccinMocha.Peach,
+                color = colors.warm,
                 start = Offset(0f, verticalDividerY),
                 end = Offset(canvas.logicalWidth, verticalDividerY),
                 strokeWidth = VERTICAL_DIVIDER_STROKE_WIDTH,
@@ -442,9 +463,10 @@ private fun DrawScope.drawPaperAndGuides(
     logicalHeight: Float,
     bandTop: Float,
     bandBottom: Float,
+    colors: SketchfyColors,
 ) {
     drawRect(
-        color = CatppuccinMocha.Mantle,
+        color = colors.panel,
         topLeft = Offset(0f, bandTop),
         size = Size(logicalWidth, bandBottom - bandTop),
     )
@@ -456,6 +478,7 @@ private fun DrawScope.drawPaperAndGuides(
             logicalWidth = logicalWidth,
             bandTop = bandTop,
             bandBottom = bandBottom,
+            color = colors.surface0,
         )
         PaperBackground.GRID -> {
             drawHorizontalLines(
@@ -463,12 +486,14 @@ private fun DrawScope.drawPaperAndGuides(
                 logicalWidth = logicalWidth,
                 bandTop = bandTop,
                 bandBottom = bandBottom,
+                color = colors.surface0,
             )
             drawVerticalLines(
                 spacing = GRID_SPACING,
                 logicalWidth = logicalWidth,
                 bandTop = bandTop,
                 bandBottom = bandBottom,
+                color = colors.surface0,
             )
         }
         PaperBackground.DOT -> drawDotGrid(
@@ -476,6 +501,7 @@ private fun DrawScope.drawPaperAndGuides(
             logicalWidth = logicalWidth,
             bandTop = bandTop,
             bandBottom = bandBottom,
+            color = colors.surface0,
         )
     }
 
@@ -484,6 +510,7 @@ private fun DrawScope.drawPaperAndGuides(
         logicalHeight = logicalHeight,
         bandTop = bandTop,
         bandBottom = bandBottom,
+        color = colors.surface1,
     )
 }
 
@@ -492,6 +519,7 @@ private fun DrawScope.drawHorizontalLines(
     logicalWidth: Float,
     bandTop: Float,
     bandBottom: Float,
+    color: Color,
 ) {
     val firstIndex = floor(bandTop / spacing).toInt().coerceAtLeast(1)
     val lastIndex = ceil(bandBottom / spacing).toInt()
@@ -499,7 +527,7 @@ private fun DrawScope.drawHorizontalLines(
         val y = i * spacing
         if (y in bandTop..bandBottom) {
             drawLine(
-                color = CatppuccinMocha.Surface0,
+                color = color,
                 start = Offset(0f, y),
                 end = Offset(logicalWidth, y),
                 strokeWidth = PATTERN_STROKE_WIDTH,
@@ -513,11 +541,12 @@ private fun DrawScope.drawVerticalLines(
     logicalWidth: Float,
     bandTop: Float,
     bandBottom: Float,
+    color: Color,
 ) {
     var x = spacing
     while (x < logicalWidth) {
         drawLine(
-            color = CatppuccinMocha.Surface0,
+            color = color,
             start = Offset(x, bandTop),
             end = Offset(x, bandBottom),
             strokeWidth = PATTERN_STROKE_WIDTH,
@@ -531,6 +560,7 @@ private fun DrawScope.drawDotGrid(
     logicalWidth: Float,
     bandTop: Float,
     bandBottom: Float,
+    color: Color,
 ) {
     val firstRow = floor(bandTop / spacing).toInt().coerceAtLeast(1)
     val lastRow = ceil(bandBottom / spacing).toInt()
@@ -540,7 +570,7 @@ private fun DrawScope.drawDotGrid(
         var x = spacing
         while (x < logicalWidth) {
             drawCircle(
-                color = CatppuccinMocha.Surface0,
+                color = color,
                 radius = DOT_RADIUS,
                 center = Offset(x, y),
             )
@@ -554,10 +584,11 @@ private fun DrawScope.drawA4PageBreakGuides(
     logicalHeight: Float,
     bandTop: Float,
     bandBottom: Float,
+    color: Color,
 ) {
     val firstPage = floor(bandTop / A4_PAGE_BREAK_INTERVAL).toInt().coerceAtLeast(1)
     val lastPage = ceil(bandBottom / A4_PAGE_BREAK_INTERVAL).toInt()
-    val guideColor = CatppuccinMocha.Surface1.copy(alpha = A4_GUIDE_ALPHA)
+    val guideColor = color.copy(alpha = A4_GUIDE_ALPHA)
 
     for (page in firstPage..lastPage) {
         val y = page * A4_PAGE_BREAK_INTERVAL
@@ -574,11 +605,11 @@ private fun DrawScope.drawA4PageBreakGuides(
     }
 }
 
-private fun DrawScope.drawStroke(stroke: Stroke) {
+private fun DrawScope.drawStroke(stroke: Stroke, colors: SketchfyColors) {
     val points = stroke.points
     if (points.isEmpty()) return
 
-    val baseColor = Color(stroke.colorArgb)
+    val baseColor = resolveStrokeColor(stroke, colors)
     val isHighlighter = stroke.tool == StrokeTool.HIGHLIGHTER
     val drawColor = if (isHighlighter) baseColor.copy(alpha = HIGHLIGHTER_ALPHA) else baseColor
 
@@ -641,6 +672,7 @@ private fun DrawScope.drawStroke(stroke: Stroke) {
 private fun DrawScope.drawSelectionBoxes(
     strokes: List<Stroke>,
     selectedStrokeIds: Set<StrokeId>,
+    colors: SketchfyColors,
 ) {
     val style = ComposeStroke(
         width = SELECTION_BOX_STROKE_WIDTH,
@@ -654,7 +686,7 @@ private fun DrawScope.drawSelectionBoxes(
         val width = (bounds.right - bounds.left) + SELECTION_BOX_PADDING * 2f
         val height = (bounds.bottom - bounds.top) + SELECTION_BOX_PADDING * 2f
         drawRect(
-            color = CatppuccinMocha.Lavender,
+            color = colors.secondary,
             topLeft = Offset(left, top),
             size = Size(width, height),
             style = style,
@@ -662,7 +694,10 @@ private fun DrawScope.drawSelectionBoxes(
     }
 }
 
-private fun DrawScope.drawLassoPolygon(lassoPolygon: List<Pair<Float, Float>>) {
+private fun DrawScope.drawLassoPolygon(
+    lassoPolygon: List<Pair<Float, Float>>,
+    colors: SketchfyColors,
+) {
     val path = Path().apply {
         moveTo(lassoPolygon[0].first, lassoPolygon[0].second)
         for (i in 1 until lassoPolygon.size) {
@@ -674,7 +709,7 @@ private fun DrawScope.drawLassoPolygon(lassoPolygon: List<Pair<Float, Float>>) {
     }
     drawPath(
         path = path,
-        color = CatppuccinMocha.Mauve,
+        color = colors.primary,
         style = ComposeStroke(
             width = LASSO_STROKE_WIDTH,
             cap = StrokeCap.Round,

@@ -1,6 +1,7 @@
 package com.sketchfy.ink
 
 import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.InkColorRole
 import com.sketchfy.domain.model.PaperBackground
 import com.sketchfy.domain.model.Stroke
 import com.sketchfy.domain.model.StrokeId
@@ -50,6 +51,8 @@ data class InkEngineState(
     val barrelAction: BarrelAction = BarrelAction.STROKE_ERASER,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
+    val penColorRole: InkColorRole? = InkColorRole.TEXT,
+    val highlighterColorRole: InkColorRole? = InkColorRole.WARNING,
 )
 
 class InkEngine(
@@ -86,8 +89,10 @@ class InkEngine(
     private val toolContext = object : InkToolContext {
         override val canvas: InkCanvasData get() = _state.value.canvas
         override val penColorArgb: Int get() = _state.value.penColorArgb
+        override val penColorRole: InkColorRole? get() = _state.value.penColorRole
         override val penBaseWidth: Float get() = _state.value.penBaseWidth
         override val highlighterColorArgb: Int get() = _state.value.highlighterColorArgb
+        override val highlighterColorRole: InkColorRole? get() = _state.value.highlighterColorRole
         override val highlighterBaseWidth: Float get() = this@InkEngine.highlighterBaseWidth
         override val smoothing: Float get() = _state.value.smoothing
         override val eraserRadius: Float get() = this@InkEngine.eraserRadius
@@ -162,7 +167,11 @@ class InkEngine(
     }
 
     fun setPenColor(colorArgb: Int) {
-        _state.update { it.copy(penColorArgb = colorArgb) }
+        _state.update { it.copy(penColorArgb = colorArgb, penColorRole = null) }
+    }
+
+    fun setPenColorRole(role: InkColorRole, fallbackArgb: Int) {
+        _state.update { it.copy(penColorRole = role, penColorArgb = fallbackArgb) }
     }
 
     fun setPenWidth(baseWidth: Float) {
@@ -171,7 +180,11 @@ class InkEngine(
     }
 
     fun setHighlighterColor(colorArgb: Int) {
-        _state.update { it.copy(highlighterColorArgb = colorArgb) }
+        _state.update { it.copy(highlighterColorArgb = colorArgb, highlighterColorRole = null) }
+    }
+
+    fun setHighlighterColorRole(role: InkColorRole, fallbackArgb: Int) {
+        _state.update { it.copy(highlighterColorRole = role, highlighterColorArgb = fallbackArgb) }
     }
 
     fun setHighlighterWidth(baseWidth: Float) {

@@ -33,6 +33,7 @@ data class Stroke(
     val colorArgb: Int,
     val baseWidth: Float,
     val points: List<StrokePoint>,
+    val colorRole: InkColorRole? = null,
 )
 
 @Serializable

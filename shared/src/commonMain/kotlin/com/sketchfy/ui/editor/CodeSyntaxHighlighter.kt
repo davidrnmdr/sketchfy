@@ -3,7 +3,9 @@ package com.sketchfy.ui.editor
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.domain.model.BuiltInThemes
+import com.sketchfy.ui.theme.SketchfyColors
+import com.sketchfy.ui.theme.toComposeColors
 
 val SupportedCodeLanguages: List<String> = listOf(
     "kotlin",
@@ -19,11 +21,6 @@ val SupportedCodeLanguages: List<String> = listOf(
     "latex",
     "text",
 )
-
-private val KeywordStyle = SpanStyle(color = CatppuccinMocha.Mauve)
-private val StringStyle = SpanStyle(color = CatppuccinMocha.Green)
-private val NumberStyle = SpanStyle(color = CatppuccinMocha.Peach)
-private val CommentStyle = SpanStyle(color = CatppuccinMocha.Overlay1)
 
 private enum class SingleQuoteMode {
     STRING,
@@ -161,9 +158,17 @@ private fun normalizeLanguage(language: String): String = when (language.trim().
     else -> language.trim().lowercase()
 }
 
-fun highlightCode(source: String, language: String): AnnotatedString {
+fun highlightCode(
+    source: String,
+    language: String,
+    colors: SketchfyColors = BuiltInThemes.CatppuccinMocha.toComposeColors(),
+): AnnotatedString {
     if (source.isEmpty()) return AnnotatedString("")
     val spec = SPECS[normalizeLanguage(language)] ?: return AnnotatedString(source)
+    val keywordStyle = SpanStyle(color = colors.primary)
+    val stringStyle = SpanStyle(color = colors.success)
+    val numberStyle = SpanStyle(color = colors.warm)
+    val commentStyle = SpanStyle(color = colors.overlay1)
 
     return buildAnnotatedString {
         append(source)
@@ -173,33 +178,33 @@ fun highlightCode(source: String, language: String): AnnotatedString {
             when {
                 spec.lineComment != null && source.startsWith(spec.lineComment, i) -> {
                     val end = source.indexOf('\n', i).let { if (it == -1) n else it }
-                    addStyle(CommentStyle, i, end)
+                    addStyle(commentStyle, i, end)
                     i = end
                 }
 
                 spec.blockComment && source.startsWith("/*", i) -> {
                     val close = source.indexOf("*/", i + 2)
                     val end = if (close == -1) n else close + 2
-                    addStyle(CommentStyle, i, end)
+                    addStyle(commentStyle, i, end)
                     i = end
                 }
 
                 source[i] == '"' || (spec.backtickStrings && source[i] == '`') -> {
                     val end = scanQuoted(source, i, source[i])
-                    addStyle(StringStyle, i, end)
+                    addStyle(stringStyle, i, end)
                     i = end
                 }
 
                 source[i] == '\'' && spec.singleQuoteMode == SingleQuoteMode.STRING -> {
                     val end = scanQuoted(source, i, '\'')
-                    addStyle(StringStyle, i, end)
+                    addStyle(stringStyle, i, end)
                     i = end
                 }
 
                 source[i] == '\'' && spec.singleQuoteMode == SingleQuoteMode.RUST_CHAR_ONLY -> {
                     val end = scanRustCharLiteral(source, i)
                     if (end != null) {
-                        addStyle(StringStyle, i, end)
+                        addStyle(stringStyle, i, end)
                         i = end
                     } else {
                         i++
@@ -209,13 +214,13 @@ fun highlightCode(source: String, language: String): AnnotatedString {
                 spec.latexCommands && source[i] == '\\' && i + 1 < n && source[i + 1].isLetter() -> {
                     var end = i + 2
                     while (end < n && source[end].isLetter()) end++
-                    addStyle(KeywordStyle, i, end)
+                    addStyle(keywordStyle, i, end)
                     i = end
                 }
 
                 source[i].isDigit() && (i == 0 || !isIdentPart(source[i - 1])) -> {
                     val end = scanNumber(source, i)
-                    addStyle(NumberStyle, i, end)
+                    addStyle(numberStyle, i, end)
                     i = end
                 }
 
@@ -225,7 +230,7 @@ fun highlightCode(source: String, language: String): AnnotatedString {
                     val word = source.substring(i, end)
                     val lookup = if (spec.caseInsensitiveKeywords) word.uppercase() else word
                     if (lookup in spec.keywords) {
-                        addStyle(KeywordStyle, i, end)
+                        addStyle(keywordStyle, i, end)
                     }
                     i = end
                 }

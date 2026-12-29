@@ -1,17 +1,21 @@
 package com.sketchfy.ink.render
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.colorspace.ColorSpace
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.InkColorRole
 import com.sketchfy.domain.model.PaperBackground
 import com.sketchfy.domain.model.Stroke
 import com.sketchfy.domain.model.StrokeId
 import com.sketchfy.domain.model.StrokePoint
 import com.sketchfy.domain.model.StrokeTool
 import com.sketchfy.ink.geometry.RectF
+import com.sketchfy.ui.theme.toComposeColors
 import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -199,6 +203,45 @@ class InkRenderOrderTest {
         assertTrue(cache.hasCachedBand(3))
         assertTrue(cache.hasCachedBand(4))
         assertFalse(cache.hasCachedBand(5))
+    }
+
+    @Test
+    fun `resolveStrokeColor maps semantic role to active theme and falls back to raw argb for legacy strokes`() {
+        val mochaColors = BuiltInThemes.CatppuccinMocha.toComposeColors()
+        val lightColors = BuiltInThemes.DefaultLight.toComposeColors()
+        val roleBound = stroke("role-1", StrokeTool.PEN, y = 100f).copy(
+            colorArgb = 0xFF000000.toInt(),
+            colorRole = InkColorRole.TEXT,
+        )
+        val legacy = stroke("legacy-1", StrokeTool.PEN, y = 100f).copy(
+            colorArgb = 0xFF112233.toInt(),
+            colorRole = null,
+        )
+
+        assertEquals(Color(0xFFCDD6F4), resolveStrokeColor(roleBound, mochaColors))
+        assertEquals(Color(0xFF1B1F2A), resolveStrokeColor(roleBound, lightColors))
+        assertEquals(Color(0xFF112233), resolveStrokeColor(legacy, mochaColors))
+        assertEquals(Color(0xFF112233), resolveStrokeColor(legacy, lightColors))
+    }
+
+    @Test
+    fun `InkBandCache sync invalidates all bands when theme colors change`() {
+        val cache = InkBandCache(bandHeight = 512f)
+        val mochaColors = BuiltInThemes.CatppuccinMocha.toComposeColors()
+        val lightColors = BuiltInThemes.DefaultLight.toComposeColors()
+        val canvas = InkCanvasData(
+            canvasId = CanvasId("c-theme"),
+            logicalWidth = 1000f,
+            logicalHeight = 1500f,
+            background = PaperBackground.GRID,
+            strokes = listOf(stroke("s0", StrokeTool.PEN, y = 100f)),
+            updatedAtEpochMs = 1L,
+        )
+
+        assertEquals(setOf(0, 1, 2), cache.sync(canvas, renderScale = 1f, colors = mochaColors))
+        assertEquals(emptySet(), cache.sync(canvas, renderScale = 1f, colors = mochaColors))
+        assertEquals(setOf(0, 1, 2), cache.sync(canvas, renderScale = 1f, colors = lightColors))
+        assertEquals(emptySet(), cache.sync(canvas, renderScale = 1f, colors = lightColors))
     }
 
     private class FakeImageBitmap : ImageBitmap {

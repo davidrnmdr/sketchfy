@@ -4,6 +4,7 @@ import com.sketchfy.data.ImageAssetStore
 import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.CodeBlock
 import com.sketchfy.domain.model.HeadingBlock
@@ -17,6 +18,8 @@ import com.sketchfy.domain.model.Stroke
 import com.sketchfy.domain.model.StrokeTool
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.domain.model.ThemeJsonCodec
+import com.sketchfy.domain.model.ThemePalette
 import com.sketchfy.ink.geometry.StrokeGeometry
 import com.sketchfy.ink.render.HIGHLIGHTER_ALPHA
 import com.sketchfy.ink.render.orderStrokesForDarkPaper
@@ -24,8 +27,6 @@ import com.sketchfy.ui.editor.imageExtensionForMime
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-private const val PAPER_MANTLE_HEX = "#181825"
-private const val PAPER_SURFACE0_HEX = "#313244"
 private const val RULED_SPACING = 36f
 private const val GRID_SPACING = 32f
 private const val DOT_SPACING = 32f
@@ -61,10 +62,16 @@ class VaultExporter(
     private val imageStore: ImageAssetStore,
     private val writerFactory: (String) -> ExportFileWriter = ::createExportFileWriter,
 ) {
-    fun exportToDirectory(outputDir: String): ExportSummary =
-        exportTo(writerFactory(outputDir))
+    fun exportToDirectory(
+        outputDir: String,
+        themePalette: ThemePalette = BuiltInThemes.CatppuccinMocha.palette,
+    ): ExportSummary =
+        exportTo(writerFactory(outputDir), themePalette)
 
-    fun exportTo(writer: ExportFileWriter): ExportSummary {
+    fun exportTo(
+        writer: ExportFileWriter,
+        themePalette: ThemePalette = BuiltInThemes.CatppuccinMocha.palette,
+    ): ExportSummary {
         val activeNotes = repo.listActiveNotes().filter { it.deletedAtEpochMs == null }
         val activeById = activeNotes.associateBy { it.id }
 
@@ -81,6 +88,7 @@ class VaultExporter(
             writer = writer,
             activeById = activeById,
             childrenByParent = childrenByParent,
+            themePalette = themePalette,
         )
         exportSiblings(state = state, parentId = null, dirPrefix = "", depth = 0)
 
@@ -191,7 +199,7 @@ class VaultExporter(
             strokes = emptyList(),
             updatedAtEpochMs = block.updatedAtEpochMs,
         )
-        val svg = renderInkCanvasSvg(canvas)
+        val svg = renderInkCanvasSvg(canvas, state.themePalette)
         state.writer.writeText("ink/${block.canvasId.value}.svg", svg)
     }
 
@@ -212,6 +220,7 @@ class VaultExporter(
         val writer: ExportFileWriter,
         val activeById: Map<NoteId, Note>,
         val childrenByParent: Map<NoteId?, List<Note>>,
+        val themePalette: ThemePalette,
     ) {
         val visitedNotes = mutableSetOf<NoteId>()
         val exportedCanvasIds = mutableSetOf<CanvasId>()
@@ -412,11 +421,16 @@ private fun resolveLinkToken(body: String, activeById: Map<NoteId, Note>): Strin
     }
 }
 
-internal fun renderInkCanvasSvg(canvas: InkCanvasData): String {
+internal fun renderInkCanvasSvg(
+    canvas: InkCanvasData,
+    palette: ThemePalette = BuiltInThemes.CatppuccinMocha.palette,
+): String {
     val width = canvas.logicalWidth.takeIf { it.isFinite() && it > 0f } ?: 1f
     val height = canvas.logicalHeight.takeIf { it.isFinite() && it > 0f } ?: 1f
     val wStr = formatSvgNumber(width)
     val hStr = formatSvgNumber(height)
+    val paperHex = ThemeJsonCodec.formatHexRgb(palette.panel)
+    val patternHex = ThemeJsonCodec.formatHexRgb(palette.surface0)
 
     val sb = StringBuilder(2048)
     sb.append("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"")
@@ -430,14 +444,14 @@ internal fun renderInkCanvasSvg(canvas: InkCanvasData): String {
         .append("\">\n")
 
     sb.append("  <rect width=\"100%\" height=\"100%\" fill=\"")
-        .append(PAPER_MANTLE_HEX)
+        .append(paperHex)
         .append("\"/>\n")
 
-    appendPaperPatternSvg(sb, canvas.background, width, height)
+    appendPaperPatternSvg(sb, canvas.background, width, height, patternHex)
 
     val orderedStrokes = orderStrokesForDarkPaper(canvas.strokes)
     for (stroke in orderedStrokes) {
-        appendStrokeSvg(sb, stroke)
+        appendStrokeSvg(sb, stroke, palette)
     }
 
     sb.append("</svg>\n")
@@ -449,21 +463,22 @@ private fun appendPaperPatternSvg(
     background: PaperBackground,
     width: Float,
     height: Float,
+    patternHex: String,
 ) {
     when (background) {
         PaperBackground.BLANK -> Unit
         PaperBackground.RULED -> {
-            appendHorizontalLinesSvg(sb, RULED_SPACING, width, height)
+            appendHorizontalLinesSvg(sb, RULED_SPACING, width, height, patternHex)
         }
         PaperBackground.GRID -> {
-            appendHorizontalLinesSvg(sb, GRID_SPACING, width, height)
+            appendHorizontalLinesSvg(sb, GRID_SPACING, width, height, patternHex)
             var x = GRID_SPACING
             while (x < width) {
                 val xStr = formatSvgNumber(x)
                 sb.append("  <line x1=\"").append(xStr)
                     .append("\" y1=\"0\" x2=\"").append(xStr)
                     .append("\" y2=\"").append(formatSvgNumber(height))
-                    .append("\" stroke=\"").append(PAPER_SURFACE0_HEX)
+                    .append("\" stroke=\"").append(patternHex)
                     .append("\" stroke-width=\"1\"/>\n")
                 x += GRID_SPACING
             }
@@ -478,7 +493,7 @@ private fun appendPaperPatternSvg(
                     sb.append("  <circle cx=\"").append(formatSvgNumber(x))
                         .append("\" cy=\"").append(yStr)
                         .append("\" r=\"").append(rStr)
-                        .append("\" fill=\"").append(PAPER_SURFACE0_HEX)
+                        .append("\" fill=\"").append(patternHex)
                         .append("\"/>\n")
                     x += DOT_SPACING
                 }
@@ -493,6 +508,7 @@ private fun appendHorizontalLinesSvg(
     spacing: Float,
     width: Float,
     height: Float,
+    patternHex: String,
 ) {
     val wStr = formatSvgNumber(width)
     var y = spacing
@@ -501,22 +517,27 @@ private fun appendHorizontalLinesSvg(
         sb.append("  <line x1=\"0\" y1=\"").append(yStr)
             .append("\" x2=\"").append(wStr)
             .append("\" y2=\"").append(yStr)
-            .append("\" stroke=\"").append(PAPER_SURFACE0_HEX)
+            .append("\" stroke=\"").append(patternHex)
             .append("\" stroke-width=\"1\"/>\n")
         y += spacing
     }
 }
 
-private fun appendStrokeSvg(sb: StringBuilder, stroke: Stroke) {
+private fun appendStrokeSvg(
+    sb: StringBuilder,
+    stroke: Stroke,
+    palette: ThemePalette,
+) {
     val points = stroke.points
     if (points.isEmpty()) return
 
-    val hexColor = argbToHex(stroke.colorArgb)
+    val resolvedArgb = stroke.colorRole?.let(palette::argbFor) ?: stroke.colorArgb
+    val hexColor = ThemeJsonCodec.formatHexRgb(resolvedArgb)
     val isHighlighter = stroke.tool == StrokeTool.HIGHLIGHTER
     val opacityAttr = when {
         isHighlighter -> " opacity=\"${formatSvgNumber(HIGHLIGHTER_ALPHA)}\""
         else -> {
-            val alpha = (stroke.colorArgb ushr 24) and 0xFF
+            val alpha = (resolvedArgb ushr 24) and 0xFF
             if (alpha < 0xFF) " opacity=\"${formatSvgNumber(alpha / 255f)}\"" else ""
         }
     }
@@ -599,11 +620,6 @@ private fun appendPolylinePath(
         .append("\" stroke-linecap=\"round\" stroke-linejoin=\"round\"")
         .append(opacityAttr)
         .append("/>\n")
-}
-
-private fun argbToHex(colorArgb: Int): String {
-    val rgb = colorArgb and 0x00FFFFFF
-    return "#${rgb.toString(16).padStart(6, '0')}"
 }
 
 internal fun formatSvgNumber(value: Float): String {

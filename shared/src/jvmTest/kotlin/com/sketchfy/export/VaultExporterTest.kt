@@ -6,6 +6,7 @@ import com.sketchfy.data.JvmInkCanvasStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.db.SketchfyDatabase
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.CodeBlock
 import com.sketchfy.domain.model.HeadingBlock
@@ -13,6 +14,7 @@ import com.sketchfy.domain.model.ImageBlock
 import com.sketchfy.domain.model.ImageId
 import com.sketchfy.domain.model.InkCanvasBlock
 import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.InkColorRole
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.PaperBackground
@@ -395,6 +397,76 @@ class VaultExporterTest {
         assertFailsWith<IllegalArgumentException> {
             writer.writeBytes("ink/bad:name.svg", byteArrayOf(1, 2, 3))
         }
+    }
+
+    @Test
+    fun exportsSvgUsingProvidedThemePaletteForPaperGridRoleBoundAndLegacyStrokes() {
+        val canvasId = CanvasId("canvas-light-1")
+        inkStore.save(
+            InkCanvasData(
+                canvasId = canvasId,
+                logicalWidth = 400f,
+                logicalHeight = 300f,
+                background = PaperBackground.GRID,
+                strokes = listOf(
+                    Stroke(
+                        id = StrokeId("role-text"),
+                        tool = StrokeTool.PEN,
+                        colorArgb = 0xFFCDD6F4.toInt(),
+                        baseWidth = 2.4f,
+                        points = listOf(
+                            StrokePoint(10f, 10f, 0.5f, 0),
+                            StrokePoint(80f, 10f, 0.5f, 10),
+                        ),
+                        colorRole = InkColorRole.TEXT,
+                    ),
+                    Stroke(
+                        id = StrokeId("legacy-raw"),
+                        tool = StrokeTool.PEN,
+                        colorArgb = 0xFF112233.toInt(),
+                        baseWidth = 2.4f,
+                        points = listOf(
+                            StrokePoint(10f, 40f, 0.5f, 0),
+                            StrokePoint(80f, 40f, 0.5f, 10),
+                        ),
+                        colorRole = null,
+                    ),
+                ),
+                updatedAtEpochMs = 1_000L,
+            ),
+        )
+        repo.saveNote(
+            Note(
+                id = NoteId("n-light"),
+                parentNoteId = null,
+                title = "Light Canvas",
+                sortOrder = 0.0,
+                blocks = listOf(
+                    InkCanvasBlock(
+                        id = BlockId("b-light"),
+                        updatedAtEpochMs = 1_000L,
+                        canvasId = canvasId,
+                        logicalWidth = 400f,
+                        logicalHeight = 300f,
+                        background = PaperBackground.GRID,
+                    ),
+                ),
+                createdAtEpochMs = 1_000L,
+                updatedAtEpochMs = 1_000L,
+            ),
+        )
+
+        val summary = exporter.exportToDirectory(
+            outputDir = outputDir.toString(),
+            themePalette = BuiltInThemes.DefaultLight.palette,
+        )
+
+        assertEquals(ExportSummary(notesExported = 1, canvasesExported = 1, imagesExported = 0), summary)
+        val svg = Files.readString(outputDir.resolve("ink").resolve("${canvasId.value}.svg"), StandardCharsets.UTF_8)
+        assertTrue(svg.contains("fill=\"#f6f7fa\""), "Expected Default Light panel paper fill")
+        assertTrue(svg.contains("stroke=\"#ebeef4\""), "Expected Default Light surface0 grid stroke")
+        assertTrue(svg.contains("stroke=\"#1b1f2a\""), "Expected role-bound TEXT stroke in Default Light")
+        assertTrue(svg.contains("stroke=\"#112233\""), "Expected legacy stroke raw ARGB preserved")
     }
 
     private fun deleteRecursively(root: Path) {

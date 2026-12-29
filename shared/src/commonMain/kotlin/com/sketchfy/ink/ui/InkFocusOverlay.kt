@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -66,7 +67,7 @@ import com.sketchfy.ink.InkEngine
 import com.sketchfy.ink.input.StylusInputSource
 import com.sketchfy.ink.render.InkBandCache
 import com.sketchfy.ink.render.drawInkCanvas
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyTheme
 import kotlin.math.roundToInt
 
 const val MIN_FOCUS_ZOOM: Float = 0.5f
@@ -288,11 +289,12 @@ fun InkFocusOverlay(
     }
 
     val closeLabel = if (policy.readOnly) "Close" else "Close (Esc)"
+    val colors = SketchfyTheme.colors
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Crust)
+            .background(colors.backdrop)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -333,8 +335,12 @@ fun InkFocusOverlay(
             InkDrawingToolbar(
                 state = engineState,
                 onSelectTool = engine::setTool,
-                onSelectPenColor = engine::setPenColor,
-                onSelectHighlighterColor = engine::setHighlighterColor,
+                onSelectPenColorRole = { role ->
+                    engine.setPenColorRole(role, colors.colorFor(role).toArgb())
+                },
+                onSelectHighlighterColorRole = { role ->
+                    engine.setHighlighterColorRole(role, colors.colorFor(role).toArgb())
+                },
                 onSelectPenWidth = engine::setPenWidth,
                 onChangeSmoothing = engine::setSmoothing,
                 onSelectBackground = engine::setBackground,
@@ -358,14 +364,14 @@ fun InkFocusOverlay(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(CatppuccinMocha.Crust)
+                    .background(colors.backdrop)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text = "Ink Viewer",
-                    color = CatppuccinMocha.Text,
+                    color = colors.text,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -381,7 +387,7 @@ fun InkFocusOverlay(
             }
         }
 
-        HorizontalDivider(color = CatppuccinMocha.Surface0, thickness = 1.dp)
+        HorizontalDivider(color = colors.surface0, thickness = 1.dp)
 
         Box(
             modifier = Modifier
@@ -556,9 +562,10 @@ fun InkFocusOverlay(
                         selectedStrokeIds = engineState.selectedStrokeIds,
                         visibleTopLogical = visibleTop,
                         visibleBottomLogical = visibleBottom,
+                        colors = colors,
                     )
                     drawRect(
-                        color = CatppuccinMocha.Surface1,
+                        color = colors.surface1,
                         topLeft = Offset.Zero,
                         size = Size(logicalWidth * cam.scale, logicalHeight * cam.scale),
                         style = ComposeStroke(width = 1.5f),
@@ -590,7 +597,7 @@ private fun FocusZoomAndCloseControls(
         ToolbarPillButton(label = "+", onClick = onZoomIn)
         ToolbarPillButton(
             label = closeLabel,
-            accent = CatppuccinMocha.Mauve,
+            accent = SketchfyTheme.colors.primary,
             onClick = onClose,
         )
     }

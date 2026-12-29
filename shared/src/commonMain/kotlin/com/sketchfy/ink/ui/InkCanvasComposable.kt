@@ -44,6 +44,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -67,6 +68,7 @@ import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.InkCanvasBlock
 import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.InkColorRole
 import com.sketchfy.domain.model.PaperBackground
 import com.sketchfy.domain.model.StylusAction
 import com.sketchfy.domain.model.StylusSample
@@ -77,7 +79,7 @@ import com.sketchfy.ink.render.InkBandCache
 import com.sketchfy.ink.render.drawInkCanvas
 import com.sketchfy.ink.tools.ActiveToolKind
 import com.sketchfy.ink.tools.BarrelAction
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -110,7 +112,7 @@ class ReadOnlyInkCanvasStore(
 
 data class InkColorPreset(
     val name: String,
-    val argb: Int,
+    val role: InkColorRole,
 )
 
 data class InkWidthPreset(
@@ -120,20 +122,20 @@ data class InkWidthPreset(
 
 object InkToolbarPresets {
     val PenColors: List<InkColorPreset> = listOf(
-        InkColorPreset("Text", 0xFFCDD6F4.toInt()),
-        InkColorPreset("Sky", 0xFF89DCEB.toInt()),
-        InkColorPreset("Mauve", 0xFFCBA6F7.toInt()),
-        InkColorPreset("Peach", 0xFFFAB387.toInt()),
-        InkColorPreset("Green", 0xFFA6E3A1.toInt()),
-        InkColorPreset("Red", 0xFFF38BA8.toInt()),
-        InkColorPreset("Yellow", 0xFFF9E2AF.toInt()),
+        InkColorPreset("Text", InkColorRole.TEXT),
+        InkColorPreset("Sky", InkColorRole.SKY),
+        InkColorPreset("Primary", InkColorRole.PRIMARY),
+        InkColorPreset("Warm", InkColorRole.WARM),
+        InkColorPreset("Success", InkColorRole.SUCCESS),
+        InkColorPreset("Danger", InkColorRole.DANGER),
+        InkColorPreset("Warning", InkColorRole.WARNING),
     )
 
     val HighlighterColors: List<InkColorPreset> = listOf(
-        InkColorPreset("Yellow", 0xFFF9E2AF.toInt()),
-        InkColorPreset("Pink", 0xFFF5C2E7.toInt()),
-        InkColorPreset("Teal", 0xFF94E2D5.toInt()),
-        InkColorPreset("Peach", 0xFFFAB387.toInt()),
+        InkColorPreset("Warning", InkColorRole.WARNING),
+        InkColorPreset("Pink", InkColorRole.PINK),
+        InkColorPreset("Teal", InkColorRole.TEAL),
+        InkColorPreset("Warm", InkColorRole.WARM),
     )
 
     val PenWidths: List<InkWidthPreset> = listOf(
@@ -291,21 +293,26 @@ fun InlineInkCanvasBlock(
         Modifier
     }
 
+    val colors = SketchfyTheme.colors
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .then(focusAndShortcutModifier),
         shape = RoundedCornerShape(10.dp),
-        color = CatppuccinMocha.Mantle,
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+        color = colors.panel,
+        border = BorderStroke(1.dp, colors.surface1),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (policy.showDrawingToolbar) {
                 InkDrawingToolbar(
                     state = engineState,
                     onSelectTool = engine::setTool,
-                    onSelectPenColor = engine::setPenColor,
-                    onSelectHighlighterColor = engine::setHighlighterColor,
+                    onSelectPenColorRole = { role ->
+                        engine.setPenColorRole(role, colors.colorFor(role).toArgb())
+                    },
+                    onSelectHighlighterColorRole = { role ->
+                        engine.setHighlighterColorRole(role, colors.colorFor(role).toArgb())
+                    },
                     onSelectPenWidth = engine::setPenWidth,
                     onChangeSmoothing = engine::setSmoothing,
                     onSelectBackground = engine::setBackground,
@@ -317,12 +324,12 @@ fun InlineInkCanvasBlock(
                     trailingContent = {
                         ToolbarPillButton(
                             label = "Expand",
-                            accent = CatppuccinMocha.Mauve,
+                            accent = colors.primary,
                             onClick = handleExpandFocus,
                         )
                     },
                 )
-                HorizontalDivider(color = CatppuccinMocha.Surface0, thickness = 1.dp)
+                HorizontalDivider(color = colors.surface0, thickness = 1.dp)
             }
 
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -402,6 +409,7 @@ fun InlineInkCanvasBlock(
                         selectedStrokeIds = engineState.selectedStrokeIds,
                         visibleTopLogical = visibleTop,
                         visibleBottomLogical = visibleBottom,
+                        colors = colors,
                     )
                 }
             }
@@ -414,8 +422,8 @@ fun InlineInkCanvasBlock(
 internal fun InkDrawingToolbar(
     state: InkEngineState,
     onSelectTool: (ActiveToolKind) -> Unit,
-    onSelectPenColor: (Int) -> Unit,
-    onSelectHighlighterColor: (Int) -> Unit,
+    onSelectPenColorRole: (InkColorRole) -> Unit,
+    onSelectHighlighterColorRole: (InkColorRole) -> Unit,
     onSelectPenWidth: (Float) -> Unit,
     onChangeSmoothing: (Float) -> Unit,
     onSelectBackground: (PaperBackground) -> Unit,
@@ -427,10 +435,11 @@ internal fun InkDrawingToolbar(
     trailingContent: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(CatppuccinMocha.Crust)
+            .background(colors.backdrop)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -474,7 +483,7 @@ internal fun InkDrawingToolbar(
             if (state.selectedStrokeIds.isNotEmpty()) {
                 ToolbarPillButton(
                     label = "Delete Selection",
-                    accent = CatppuccinMocha.Red,
+                    accent = colors.danger,
                     onClick = onDeleteSelection,
                 )
             }
@@ -494,7 +503,7 @@ internal fun InkDrawingToolbar(
         ) {
             val isHighlighter = state.activeTool == ActiveToolKind.HIGHLIGHTER
             val presets = if (isHighlighter) InkToolbarPresets.HighlighterColors else InkToolbarPresets.PenColors
-            val activeArgb = if (isHighlighter) state.highlighterColorArgb else state.penColorArgb
+            val activeRole = if (isHighlighter) state.highlighterColorRole else state.penColorRole
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -502,13 +511,13 @@ internal fun InkDrawingToolbar(
             ) {
                 presets.forEach { preset ->
                     ColorSwatchButton(
-                        color = Color(preset.argb),
-                        selected = activeArgb == preset.argb,
+                        color = colors.colorFor(preset.role),
+                        selected = activeRole == preset.role,
                         onClick = {
                             if (isHighlighter) {
-                                onSelectHighlighterColor(preset.argb)
+                                onSelectHighlighterColorRole(preset.role)
                             } else {
-                                onSelectPenColor(preset.argb)
+                                onSelectPenColorRole(preset.role)
                             }
                         },
                     )
@@ -540,7 +549,7 @@ internal fun InkDrawingToolbar(
                 val pct = (state.smoothing * 100f).roundToInt()
                 Text(
                     text = "Smooth $pct%",
-                    color = CatppuccinMocha.Subtext0,
+                    color = colors.subtext0,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                 )
@@ -574,7 +583,7 @@ internal fun InkDrawingToolbar(
             ) {
                 Text(
                     text = "Barrel:",
-                    color = CatppuccinMocha.Overlay1,
+                    color = colors.overlay1,
                     fontSize = 11.sp,
                 )
                 ToolButton(
@@ -597,15 +606,16 @@ internal fun ToolbarPillButton(
     label: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
-    accent: Color = CatppuccinMocha.Text,
+    accent: Color = SketchfyTheme.colors.text,
 ) {
-    val bgColor = if (enabled) CatppuccinMocha.Surface0 else CatppuccinMocha.Mantle
-    val borderColor = if (enabled && accent != CatppuccinMocha.Text) {
+    val colors = SketchfyTheme.colors
+    val bgColor = if (enabled) colors.surface0 else colors.panel
+    val borderColor = if (enabled && accent != colors.text) {
         accent.copy(alpha = 0.55f)
     } else {
-        CatppuccinMocha.Surface1
+        colors.surface1
     }
-    val textColor = if (enabled) accent else CatppuccinMocha.Overlay0
+    val textColor = if (enabled) accent else colors.overlay0
 
     Box(
         modifier = Modifier
@@ -631,9 +641,10 @@ private fun ToolButton(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val bgColor = if (selected) CatppuccinMocha.Mauve.copy(alpha = 0.22f) else CatppuccinMocha.Mantle
-    val borderColor = if (selected) CatppuccinMocha.Mauve else CatppuccinMocha.Surface1
-    val textColor = if (selected) CatppuccinMocha.Mauve else CatppuccinMocha.Subtext1
+    val colors = SketchfyTheme.colors
+    val bgColor = if (selected) colors.primary.copy(alpha = 0.22f) else colors.panel
+    val borderColor = if (selected) colors.primary else colors.surface1
+    val textColor = if (selected) colors.primary else colors.subtext1
 
     Box(
         modifier = Modifier
@@ -659,7 +670,8 @@ private fun ColorSwatchButton(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val ringColor = if (selected) CatppuccinMocha.Mauve else CatppuccinMocha.Surface2
+    val colors = SketchfyTheme.colors
+    val ringColor = if (selected) colors.primary else colors.surface2
     Box(
         modifier = Modifier
             .size(20.dp)
@@ -684,6 +696,7 @@ private fun CompactSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     val latestOnChange by rememberUpdatedState(onValueChange)
     val clamped = value.coerceIn(0f, 1f)
 
@@ -717,24 +730,24 @@ private fun CompactSlider(
         val thumbX = thumbRadius + clamped * usableWidth
 
         drawRoundRect(
-            color = CatppuccinMocha.Surface1,
+            color = colors.surface1,
             topLeft = Offset(thumbRadius, centerY - trackHeight * 0.5f),
             size = Size(usableWidth, trackHeight),
             cornerRadius = CornerRadius(trackHeight * 0.5f, trackHeight * 0.5f),
         )
         drawRoundRect(
-            color = CatppuccinMocha.Mauve,
+            color = colors.primary,
             topLeft = Offset(thumbRadius, centerY - trackHeight * 0.5f),
             size = Size((thumbX - thumbRadius).coerceAtLeast(0f), trackHeight),
             cornerRadius = CornerRadius(trackHeight * 0.5f, trackHeight * 0.5f),
         )
         drawCircle(
-            color = CatppuccinMocha.Crust,
+            color = colors.backdrop,
             radius = thumbRadius + 1.5.dp.toPx(),
             center = Offset(thumbX, centerY),
         )
         drawCircle(
-            color = CatppuccinMocha.Mauve,
+            color = colors.primary,
             radius = thumbRadius,
             center = Offset(thumbX, centerY),
         )
@@ -747,7 +760,7 @@ private fun ToolbarDivider() {
         modifier = Modifier
             .width(1.dp)
             .height(18.dp)
-            .background(CatppuccinMocha.Surface1),
+            .background(SketchfyTheme.colors.surface1),
     )
 }
 

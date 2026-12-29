@@ -2,7 +2,9 @@ package com.sketchfy.ink
 
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.InkColorRole
 import com.sketchfy.domain.model.PaperBackground
+import com.sketchfy.domain.model.SketchfyJson
 import com.sketchfy.domain.model.Stroke
 import com.sketchfy.domain.model.StrokeId
 import com.sketchfy.domain.model.StrokePoint
@@ -679,6 +681,127 @@ class InkEngineTest {
         assertEquals(400f, engine.state.value.canvas.logicalHeight, 1e-3f)
         assertFalse(engine.state.value.canUndo)
         assertTrue(commits.isEmpty())
+    }
+
+    @Test
+    fun defaultPenAndHighlighterStampSemanticColorRolesAndRoleSettersOverride() {
+        val engine = InkEngine(initial = emptyCanvas(), onCommit = {})
+        assertEquals(InkColorRole.TEXT, engine.state.value.penColorRole)
+        assertEquals(InkColorRole.WARNING, engine.state.value.highlighterColorRole)
+
+        // Default pen stroke stamps TEXT role
+        engine.onStylusSamples(
+            listOf(
+                sample(10f, 10f, StylusAction.DOWN, timeUs = 0L),
+                sample(50f, 10f, StylusAction.UP, timeUs = 10_000L),
+            ),
+            identityCoords,
+        )
+        assertEquals(InkColorRole.TEXT, engine.state.value.canvas.strokes.last().colorRole)
+
+        // Explicit DANGER role stamps DANGER role and fallback ARGB
+        engine.setPenColorRole(InkColorRole.DANGER, 0xFFDC2626.toInt())
+        engine.onStylusSamples(
+            listOf(
+                sample(10f, 30f, StylusAction.DOWN, timeUs = 20_000L),
+                sample(50f, 30f, StylusAction.UP, timeUs = 30_000L),
+            ),
+            identityCoords,
+        )
+        val dangerStroke = engine.state.value.canvas.strokes.last()
+        assertEquals(InkColorRole.DANGER, dangerStroke.colorRole)
+        assertEquals(0xFFDC2626.toInt(), dangerStroke.colorArgb)
+
+        // Raw ARGB setter clears colorRole to null
+        engine.setPenColor(0xFF112233.toInt())
+        assertNull(engine.state.value.penColorRole)
+        engine.onStylusSamples(
+            listOf(
+                sample(10f, 50f, StylusAction.DOWN, timeUs = 40_000L),
+                sample(50f, 50f, StylusAction.UP, timeUs = 50_000L),
+            ),
+            identityCoords,
+        )
+        val rawStroke = engine.state.value.canvas.strokes.last()
+        assertNull(rawStroke.colorRole)
+        assertEquals(0xFF112233.toInt(), rawStroke.colorArgb)
+
+        // Default highlighter stamps WARNING role
+        engine.setTool(ActiveToolKind.HIGHLIGHTER)
+        engine.onStylusSamples(
+            listOf(
+                sample(10f, 70f, StylusAction.DOWN, timeUs = 60_000L),
+                sample(50f, 70f, StylusAction.UP, timeUs = 70_000L),
+            ),
+            identityCoords,
+        )
+        assertEquals(InkColorRole.WARNING, engine.state.value.canvas.strokes.last().colorRole)
+
+        // Explicit highlighter role & raw ARGB clear
+        engine.setHighlighterColorRole(InkColorRole.TEAL, 0xFF0D9488.toInt())
+        engine.onStylusSamples(
+            listOf(
+                sample(10f, 90f, StylusAction.DOWN, timeUs = 80_000L),
+                sample(50f, 90f, StylusAction.UP, timeUs = 90_000L),
+            ),
+            identityCoords,
+        )
+        val tealStroke = engine.state.value.canvas.strokes.last()
+        assertEquals(InkColorRole.TEAL, tealStroke.colorRole)
+        assertEquals(0xFF0D9488.toInt(), tealStroke.colorArgb)
+
+        engine.setHighlighterColor(0xFF445566.toInt())
+        assertNull(engine.state.value.highlighterColorRole)
+    }
+
+    @Test
+    fun legacyStrokeJsonWithoutColorRoleDeserializesWithNullRoleAndPreservesArgb() {
+        val rawJson = """
+            {
+              "id": "legacy-1",
+              "tool": "PEN",
+              "colorArgb": -15654349,
+              "baseWidth": 2.5,
+              "points": [{"x": 1.0, "y": 2.0, "pressure": 0.5, "timeOffsetMs": 0}]
+            }
+        """.trimIndent()
+        val decoded = SketchfyJson.decodeFromString(Stroke.serializer(), rawJson)
+        assertNull(decoded.colorRole)
+        assertEquals(-15654349, decoded.colorArgb)
+        assertEquals(StrokeId("legacy-1"), decoded.id)
+    }
+
+    @Test
+    fun areaEraserPreservesColorRoleOnSplitSubStrokes() {
+        val original = Stroke(
+            id = StrokeId("role-orig"),
+            tool = StrokeTool.PEN,
+            colorArgb = 0xFFCDD6F4.toInt(),
+            baseWidth = 2.4f,
+            points = (0 until 10).map { i ->
+                StrokePoint(x = 100f + i * 20f, y = 100f, pressure = 0.5f, timeOffsetMs = i * 10)
+            },
+            colorRole = InkColorRole.PRIMARY,
+        )
+        var subSeq = 0
+        val engine = InkEngine(
+            initial = emptyCanvas(strokes = listOf(original)),
+            onCommit = {},
+            newStrokeId = { StrokeId("role-sub-${++subSeq}") },
+        )
+        engine.setTool(ActiveToolKind.AREA_ERASER)
+        engine.setEraserRadius(12f)
+        engine.onStylusSamples(
+            listOf(
+                sample(180f, 80f, StylusAction.DOWN, timeUs = 0L),
+                sample(180f, 100f, StylusAction.MOVE, timeUs = 5_000L),
+                sample(180f, 120f, StylusAction.UP, timeUs = 10_000L),
+            ),
+            identityCoords,
+        )
+        val split = engine.state.value.canvas.strokes
+        assertEquals(2, split.size)
+        assertTrue(split.all { it.colorRole == InkColorRole.PRIMARY })
     }
 
     private fun emptyCanvas(

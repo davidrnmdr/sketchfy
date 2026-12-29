@@ -42,7 +42,8 @@ import com.sketchfy.domain.markdown.PlainText
 import com.sketchfy.domain.markdown.RichInlineRun
 import com.sketchfy.domain.model.BlockId
 import com.sketchfy.domain.model.NoteId
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyColors
+import com.sketchfy.ui.theme.SketchfyTheme
 
 sealed interface LatexRenderResult {
     data class Ok(val latex: String) : LatexRenderResult
@@ -160,8 +161,9 @@ fun RenderedBlockView(
     onRequestEdit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     val runs = remember(rawText) { InlineMarkupParser.parse(rawText) }
-    val baseStyle = remember(isHeadingLevel) { textStyleForHeading(isHeadingLevel) }
+    val baseStyle = remember(isHeadingLevel, colors.text) { textStyleForHeading(isHeadingLevel, colors.text) }
     val interactionSource = remember { MutableInteractionSource() }
 
     Column(
@@ -197,7 +199,7 @@ fun RenderedBlockView(
                 is BlockSegment.Inline -> {
                     if (segment.runs.all { it is PlainText }) {
                         Text(
-                            text = buildPlainAnnotatedString(segment.runs.filterIsInstance<PlainText>()),
+                            text = buildPlainAnnotatedString(segment.runs.filterIsInstance<PlainText>(), colors),
                             style = baseStyle,
                         )
                     } else {
@@ -258,15 +260,15 @@ private fun partitionBlockSegments(runs: List<RichInlineRun>): List<BlockSegment
     return result
 }
 
-private fun textStyleForHeading(level: Int?): TextStyle = when (level) {
-    1 -> TextStyle(color = CatppuccinMocha.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp)
-    2 -> TextStyle(color = CatppuccinMocha.Text, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, lineHeight = 28.sp)
-    3 -> TextStyle(color = CatppuccinMocha.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, lineHeight = 25.sp)
-    4, 5, 6 -> TextStyle(color = CatppuccinMocha.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
-    else -> TextStyle(color = CatppuccinMocha.Text, fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp)
+private fun textStyleForHeading(level: Int?, textColor: Color): TextStyle = when (level) {
+    1 -> TextStyle(color = textColor, fontSize = 26.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp)
+    2 -> TextStyle(color = textColor, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, lineHeight = 28.sp)
+    3 -> TextStyle(color = textColor, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, lineHeight = 25.sp)
+    4, 5, 6 -> TextStyle(color = textColor, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
+    else -> TextStyle(color = textColor, fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp)
 }
 
-private fun buildPlainAnnotatedString(runs: List<PlainText>): AnnotatedString = buildAnnotatedString {
+private fun buildPlainAnnotatedString(runs: List<PlainText>, colors: SketchfyColors): AnnotatedString = buildAnnotatedString {
     for (run in runs) {
         val start = length
         append(run.text)
@@ -275,8 +277,8 @@ private fun buildPlainAnnotatedString(runs: List<PlainText>): AnnotatedString = 
             run.code -> addStyle(
                 SpanStyle(
                     fontFamily = FontFamily.Monospace,
-                    background = CatppuccinMocha.Surface0,
-                    color = CatppuccinMocha.Peach,
+                    background = colors.surface0,
+                    color = colors.warm,
                 ),
                 start,
                 end,
@@ -307,15 +309,16 @@ internal fun splitInlineTokens(text: String): List<String> {
 
 @Composable
 private fun InlinePlainTextRun(run: PlainText, baseStyle: TextStyle) {
+    val colors = SketchfyTheme.colors
     if (run.code) {
         Text(
             text = run.text,
             style = baseStyle.copy(
                 fontFamily = FontFamily.Monospace,
-                color = CatppuccinMocha.Peach,
+                color = colors.warm,
             ),
             modifier = Modifier
-                .background(CatppuccinMocha.Surface0, RoundedCornerShape(4.dp))
+                .background(colors.surface0, RoundedCornerShape(4.dp))
                 .padding(horizontal = 4.dp, vertical = 1.dp),
         )
     } else {
@@ -332,34 +335,42 @@ private fun InlinePlainTextRun(run: PlainText, baseStyle: TextStyle) {
 
 @Composable
 private fun SafeLatexView(latex: String, fontSize: TextUnit) {
+    val colors = SketchfyTheme.colors
     val prepared = remember(latex) { safePrepareLatex(latex) }
     when (prepared) {
         is LatexRenderResult.Ok -> {
-            val config = remember(fontSize) {
+            val config = remember(fontSize, colors.text, colors.isDark) {
                 LatexConfig(
                     fontSize = fontSize,
-                    theme = LatexTheme.dark(
-                        color = CatppuccinMocha.Text,
-                        backgroundColor = Color.Transparent,
-                    ),
+                    theme = if (colors.isDark) {
+                        LatexTheme.dark(
+                            color = colors.text,
+                            backgroundColor = Color.Transparent,
+                        )
+                    } else {
+                        LatexTheme.light(
+                            color = colors.text,
+                            backgroundColor = Color.Transparent,
+                        )
+                    },
                 )
             }
             Latex(
                 latex = prepared.latex,
                 config = config,
-                isDarkTheme = true,
+                isDarkTheme = colors.isDark,
             )
         }
 
         is LatexRenderResult.Fallback -> {
             Surface(
                 shape = RoundedCornerShape(4.dp),
-                color = CatppuccinMocha.Red.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, CatppuccinMocha.Red.copy(alpha = 0.45f)),
+                color = colors.danger.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
             ) {
                 Text(
                     text = prepared.rawText,
-                    color = CatppuccinMocha.Red,
+                    color = colors.danger,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -375,17 +386,18 @@ private fun NoteLinkChip(
     resolved: ResolvedLink,
     onClick: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     val label = link.displayOverride ?: resolved.title
-    val textColor = if (resolved.isResolved) CatppuccinMocha.Blue else CatppuccinMocha.Red
+    val textColor = if (resolved.isResolved) colors.blue else colors.danger
     val backgroundColor = if (resolved.isResolved) {
-        CatppuccinMocha.Blue.copy(alpha = 0.14f)
+        colors.blue.copy(alpha = 0.14f)
     } else {
-        CatppuccinMocha.Red.copy(alpha = 0.12f)
+        colors.danger.copy(alpha = 0.12f)
     }
     val borderColor = if (resolved.isResolved) {
-        CatppuccinMocha.Blue.copy(alpha = 0.35f)
+        colors.blue.copy(alpha = 0.35f)
     } else {
-        CatppuccinMocha.Overlay1.copy(alpha = 0.5f)
+        colors.overlay1.copy(alpha = 0.5f)
     }
 
     Surface(

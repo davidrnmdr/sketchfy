@@ -1,6 +1,8 @@
 package com.sketchfy.ui.editor
 
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.toComposeColors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -133,5 +135,29 @@ class LaTeXSafetyAndHighlighterTest {
             .filter { it.item.color == CatppuccinMocha.Mauve }
             .map { rust.substring(it.start, it.end) }
         assertTrue("fn" in keywordTokens && "let" in keywordTokens, "Expected fn/let keywords, got $keywordTokens")
+    }
+
+    @Test
+    fun highlightCodeUsesProvidedThemeColorsForKeywordsNumbersAndComments() {
+        val lightColors = BuiltInThemes.DefaultLight.toComposeColors()
+        val source = "val x = 1 // c"
+        val highlighted = highlightCode(source, "kotlin", lightColors)
+
+        val keywordSpans = highlighted.spanStyles
+            .filter { it.item.color == lightColors.primary }
+            .map { source.substring(it.start, it.end) }
+        val numberSpans = highlighted.spanStyles
+            .filter { it.item.color == lightColors.warm }
+            .map { source.substring(it.start, it.end) }
+        val commentSpans = highlighted.spanStyles
+            .filter { it.item.color == lightColors.overlay1 }
+            .map { source.substring(it.start, it.end) }
+
+        assertEquals(listOf("val"), keywordSpans)
+        assertEquals(listOf("1"), numberSpans)
+        assertEquals(listOf("// c"), commentSpans)
+        assertTrue(highlighted.spanStyles.none { it.item.color == CatppuccinMocha.Mauve })
+        assertTrue(highlighted.spanStyles.none { it.item.color == CatppuccinMocha.Peach })
+        assertTrue(highlighted.spanStyles.none { it.item.color == CatppuccinMocha.Overlay1 })
     }
 }

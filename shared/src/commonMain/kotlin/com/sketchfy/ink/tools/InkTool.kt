@@ -1,6 +1,7 @@
 package com.sketchfy.ink.tools
 
 import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.InkColorRole
 import com.sketchfy.domain.model.Stroke
 import com.sketchfy.domain.model.StrokeId
 import com.sketchfy.domain.model.StrokePoint
@@ -35,8 +36,10 @@ enum class BarrelAction {
 interface InkToolContext {
     val canvas: InkCanvasData
     val penColorArgb: Int
+    val penColorRole: InkColorRole?
     val penBaseWidth: Float
     val highlighterColorArgb: Int
+    val highlighterColorRole: InkColorRole?
     val highlighterBaseWidth: Float
     val smoothing: Float
     val eraserRadius: Float
@@ -71,12 +74,14 @@ abstract class BaseDrawingTool(
 
     private var activeStrokeId: StrokeId? = null
     private var activeColorArgb: Int = 0
+    private var activeColorRole: InkColorRole? = null
     private var activeBaseWidth: Float = 0f
     private var downTimestampUs: Long = 0L
     private var previewDirty: Boolean = false
     private val points = mutableListOf<StrokePoint>()
 
     protected abstract fun colorFor(context: InkToolContext): Int
+    protected abstract fun colorRoleFor(context: InkToolContext): InkColorRole?
     protected abstract fun widthFor(context: InkToolContext): Float
 
     override fun onSample(
@@ -89,6 +94,7 @@ abstract class BaseDrawingTool(
             StylusAction.DOWN -> {
                 activeStrokeId = context.nextStrokeId()
                 activeColorArgb = colorFor(context)
+                activeColorRole = colorRoleFor(context)
                 activeBaseWidth = widthFor(context)
                 downTimestampUs = sample.timestampUs
                 points.clear()
@@ -125,6 +131,7 @@ abstract class BaseDrawingTool(
                     colorArgb = activeColorArgb,
                     baseWidth = activeBaseWidth,
                     points = smoothed,
+                    colorRole = activeColorRole,
                 )
                 val currentHeight = context.canvas.logicalHeight
                 val maxY = smoothed.maxOf { it.y }
@@ -168,6 +175,7 @@ abstract class BaseDrawingTool(
         colorArgb = activeColorArgb,
         baseWidth = activeBaseWidth,
         points = currentPoints,
+        colorRole = activeColorRole,
     )
 
     private fun timeOffsetMs(timestampUs: Long): Int =
@@ -175,6 +183,7 @@ abstract class BaseDrawingTool(
 
     private fun reset() {
         activeStrokeId = null
+        activeColorRole = null
         previewDirty = false
         points.clear()
     }
@@ -182,11 +191,13 @@ abstract class BaseDrawingTool(
 
 class PenTool : BaseDrawingTool(StrokeTool.PEN) {
     override fun colorFor(context: InkToolContext): Int = context.penColorArgb
+    override fun colorRoleFor(context: InkToolContext): InkColorRole? = context.penColorRole
     override fun widthFor(context: InkToolContext): Float = context.penBaseWidth
 }
 
 class HighlighterTool : BaseDrawingTool(StrokeTool.HIGHLIGHTER) {
     override fun colorFor(context: InkToolContext): Int = context.highlighterColorArgb
+    override fun colorRoleFor(context: InkToolContext): InkColorRole? = context.highlighterColorRole
     override fun widthFor(context: InkToolContext): Float = context.highlighterBaseWidth
 }
 

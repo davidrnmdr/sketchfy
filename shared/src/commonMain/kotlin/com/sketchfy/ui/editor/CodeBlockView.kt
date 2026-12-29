@@ -36,7 +36,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sketchfy.domain.model.CodeBlock
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyTheme
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
@@ -73,9 +73,10 @@ fun CodeBlockView(
             }
     }
 
-    val outputTransformation = remember(block.language) {
+    val colors = SketchfyTheme.colors
+    val outputTransformation = remember(block.language, colors) {
         OutputTransformation {
-            val highlighted = highlightCode(asCharSequence().toString(), block.language)
+            val highlighted = highlightCode(asCharSequence().toString(), block.language, colors)
             highlighted.spanStyles.forEach { span ->
                 addStyle(span.item, span.start, span.end)
             }
@@ -92,14 +93,14 @@ fun CodeBlockView(
                 wasFocused = focusState.hasFocus
             },
         shape = RoundedCornerShape(8.dp),
-        color = CatppuccinMocha.Crust,
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface0),
+        color = colors.backdrop,
+        border = BorderStroke(1.dp, colors.surface0),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(CatppuccinMocha.Mantle)
+                    .background(colors.panel)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -107,7 +108,7 @@ fun CodeBlockView(
                 Box {
                     Text(
                         text = "${block.language.ifBlank { "text" }} ▾",
-                        color = CatppuccinMocha.Subtext0,
+                        color = colors.subtext0,
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier
@@ -117,14 +118,14 @@ fun CodeBlockView(
                     DropdownMenu(
                         expanded = languageMenuExpanded,
                         onDismissRequest = { languageMenuExpanded = false },
-                        containerColor = CatppuccinMocha.Surface0,
+                        containerColor = colors.surface0,
                     ) {
                         SupportedCodeLanguages.forEach { lang ->
                             DropdownMenuItem(
                                 text = {
                                     Text(
                                         text = lang,
-                                        color = if (lang == block.language) CatppuccinMocha.Mauve else CatppuccinMocha.Text,
+                                        color = if (lang == block.language) colors.primary else colors.text,
                                         fontSize = 12.sp,
                                         fontFamily = FontFamily.Monospace,
                                     )
@@ -140,7 +141,7 @@ fun CodeBlockView(
 
                 Text(
                     text = "Delete",
-                    color = CatppuccinMocha.Overlay1,
+                    color = colors.overlay1,
                     fontSize = 12.sp,
                     modifier = Modifier
                         .clickable(onClick = onDelete)
@@ -148,7 +149,7 @@ fun CodeBlockView(
                 )
             }
 
-            HorizontalDivider(thickness = 1.dp, color = CatppuccinMocha.Surface0)
+            HorizontalDivider(thickness = 1.dp, color = colors.surface0)
 
             BasicTextField(
                 state = textState,
@@ -156,19 +157,19 @@ fun CodeBlockView(
                     .fillMaxWidth()
                     .padding(12.dp),
                 textStyle = TextStyle(
-                    color = CatppuccinMocha.Text,
+                    color = colors.text,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 13.sp,
                     lineHeight = 20.sp,
                 ),
-                cursorBrush = SolidColor(CatppuccinMocha.Mauve),
+                cursorBrush = SolidColor(colors.primary),
                 outputTransformation = outputTransformation,
                 decorator = { innerTextField ->
                     Box(modifier = Modifier.fillMaxWidth()) {
                         if (textState.text.isEmpty()) {
                             Text(
                                 text = "Write code...",
-                                color = CatppuccinMocha.Overlay0,
+                                color = colors.overlay0,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 13.sp,
                                 lineHeight = 20.sp,

@@ -2,9 +2,11 @@ package com.sketchfy.ink.ui
 
 import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.InkCanvasBlock
 import com.sketchfy.domain.model.InkCanvasData
+import com.sketchfy.domain.model.InkColorRole
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.PaperBackground
@@ -48,7 +50,20 @@ class InkInteractionPolicyAndRegistryTest {
     }
 
     @Test
-    fun `InkToolbarPresets matches exact Catppuccin Mocha colors and calibrated pen widths`() {
+    fun `InkToolbarPresets uses semantic roles resolving to exact Catppuccin Mocha colors and calibrated pen widths`() {
+        val mochaPalette = BuiltInThemes.CatppuccinMocha.palette
+        assertEquals(
+            listOf(
+                InkColorRole.TEXT,
+                InkColorRole.SKY,
+                InkColorRole.PRIMARY,
+                InkColorRole.WARM,
+                InkColorRole.SUCCESS,
+                InkColorRole.DANGER,
+                InkColorRole.WARNING,
+            ),
+            InkToolbarPresets.PenColors.map { it.role },
+        )
         assertEquals(
             listOf(
                 0xFFCDD6F4.toInt(),
@@ -59,7 +74,16 @@ class InkInteractionPolicyAndRegistryTest {
                 0xFFF38BA8.toInt(),
                 0xFFF9E2AF.toInt(),
             ),
-            InkToolbarPresets.PenColors.map { it.argb },
+            InkToolbarPresets.PenColors.map { mochaPalette.argbFor(it.role) },
+        )
+        assertEquals(
+            listOf(
+                InkColorRole.WARNING,
+                InkColorRole.PINK,
+                InkColorRole.TEAL,
+                InkColorRole.WARM,
+            ),
+            InkToolbarPresets.HighlighterColors.map { it.role },
         )
         assertEquals(
             listOf(
@@ -68,7 +92,7 @@ class InkInteractionPolicyAndRegistryTest {
                 0xFF94E2D5.toInt(),
                 0xFFFAB387.toInt(),
             ),
-            InkToolbarPresets.HighlighterColors.map { it.argb },
+            InkToolbarPresets.HighlighterColors.map { mochaPalette.argbFor(it.role) },
         )
         assertEquals(listOf(1.6f, 2.4f, 4.2f), InkToolbarPresets.PenWidths.map { it.baseWidth })
     }
