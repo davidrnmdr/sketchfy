@@ -344,8 +344,6 @@ class DesktopWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
-        val availableThemes = repository.listAllAvailableThemes()
-        val activeTheme = repository.resolveActiveTheme()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
@@ -382,8 +380,6 @@ class DesktopWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
-        val availableThemes = repository.listAllAvailableThemes()
-        val activeTheme = repository.resolveActiveTheme()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
@@ -415,8 +411,6 @@ class DesktopWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
-        val availableThemes = repository.listAllAvailableThemes()
-        val activeTheme = repository.resolveActiveTheme()
         _state.update { current ->
             current.copy(
                 activeNotes = activeNotes,

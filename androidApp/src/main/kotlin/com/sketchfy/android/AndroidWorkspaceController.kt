@@ -332,8 +332,6 @@ class AndroidWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
-        val availableThemes = repository.listAllAvailableThemes()
-        val activeTheme = repository.resolveActiveTheme()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
@@ -367,8 +365,6 @@ class AndroidWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
-        val availableThemes = repository.listAllAvailableThemes()
-        val activeTheme = repository.resolveActiveTheme()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
