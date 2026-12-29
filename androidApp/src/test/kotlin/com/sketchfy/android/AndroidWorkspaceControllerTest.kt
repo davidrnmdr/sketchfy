@@ -7,6 +7,7 @@ import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.db.SketchfyDatabase
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.CodeBlock
 import com.sketchfy.domain.model.HeadingBlock
@@ -16,10 +17,14 @@ import com.sketchfy.domain.model.InkCanvasData
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.SketchfyJson
+import com.sketchfy.domain.model.SketchfyThemeDefinition
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.domain.model.ThemeId
+import com.sketchfy.sync.DriveChange
 import com.sketchfy.sync.DriveChangesPage
 import com.sketchfy.sync.DriveFileMetadata
+import com.sketchfy.sync.DriveSyncEngine
 import com.sketchfy.sync.DriveTransport
 import com.sketchfy.sync.DriveTransportException
 import com.sketchfy.sync.GoogleOAuthConfig
@@ -83,6 +88,7 @@ class AndroidWorkspaceControllerTest {
             Result.failure(IllegalStateException("Google sign-in timed out"))
         },
         cancelPendingSignIn: (String?) -> Unit = {},
+        debounceMs: Long = 60_000L,
         clock: () -> Long = { 2_000L },
     ): AndroidWorkspaceController {
         var savedId = initialClientId
@@ -99,7 +105,7 @@ class AndroidWorkspaceControllerTest {
                 transportFactory = { transport },
                 signInWithBrowser = signInWithBrowser,
                 cancelPendingSignIn = cancelPendingSignIn,
-                debounceMs = 60_000L,
+                debounceMs = debounceMs,
                 ioDispatcher = Dispatchers.IO,
             ),
             clock = clock,
@@ -406,6 +412,178 @@ class AndroidWorkspaceControllerTest {
         }
     }
 
+    @Test
+    fun `theme CRUD restores persisted theme tracks dirty sync and handles import export duplicate and delete`() = runBlocking {
+        var now = 5_000L
+        val repo = newRepository()
+        val preSaved = SketchfyThemeDefinition(
+            id = ThemeId("android-saved"),
+            name = "Saved Mobile",
+            isDark = true,
+            palette = BuiltInThemes.DefaultDark.palette,
+            updatedAtEpochMs = 4_000L,
+        )
+        repo.saveCustomTheme(preSaved, markDirty = false)
+        repo.setActiveThemeId(preSaved.id)
+
+        val uploadedFiles = mutableListOf<String>()
+        val fakeTransport = object : UnauthorizedTransport() {
+            override suspend fun ensureFolder(accessToken: String, name: String, parentId: String?): String = "folder-$name"
+            override suspend fun listFiles(accessToken: String, parentId: String): List<DriveFileMetadata> = emptyList()
+            override suspend fun uploadFile(
+                accessToken: String,
+                parentId: String,
+                name: String,
+                mimeType: String,
+                bytes: ByteArray,
+                existingFileId: String?,
+            ): DriveFileMetadata {
+                uploadedFiles.add("$parentId/$name")
+                return DriveFileMetadata("f-$name", name, parentId, mimeType)
+            }
+            override suspend fun getStartPageToken(accessToken: String): String = "1"
+            override suspend fun listChanges(accessToken: String, pageToken: String): DriveChangesPage =
+                DriveChangesPage(emptyList(), newStartPageToken = pageToken)
+        }
+
+        val controller = createController(
+            repository = repo,
+            tokenStore = InMemoryTokenStore(OAuthTokens("acc", "ref", 999_999L)),
+            transport = fakeTransport,
+            debounceMs = 40L,
+            clock = { now += 10; now },
+        )
+        try {
+            assertEquals(4, controller.state.value.availableThemes.size)
+            assertEquals(preSaved.id, controller.state.value.activeTheme.id)
+
+            controller.selectTheme(ThemeId.DEFAULT_LIGHT)
+            assertEquals(BuiltInThemes.DefaultLight, controller.state.value.activeTheme)
+            assertTrue(repo.listDirtyEntries().none { it.entityType == DriveSyncEngine.ENTITY_TYPE_THEME })
+
+            val created = SketchfyThemeDefinition(
+                id = ThemeId("android-custom"),
+                name = "Mobile Dusk",
+                isDark = true,
+                palette = BuiltInThemes.CatppuccinMocha.palette,
+            )
+            controller.saveCustomTheme(created)
+            assertEquals(created.id, controller.state.value.activeTheme.id)
+            delay(180L)
+            assertTrue(uploadedFiles.contains("folder-themes/${created.id.value}.json"))
+
+            val copy = controller.duplicateTheme(ThemeId.DEFAULT_DARK)
+            assertNotNull(copy)
+            assertFalse(copy!!.isBuiltIn)
+            assertEquals("Default Dark Copy", copy.name)
+
+            controller.deleteCustomTheme(created.id)
+            assertEquals(BuiltInThemes.CatppuccinMocha, controller.state.value.activeTheme)
+
+            val json = controller.exportThemeJson(ThemeId.DEFAULT_LIGHT)
+            assertNotNull(json)
+            val imported = controller.importThemeJson(json!!)
+            assertTrue(imported.isSuccess)
+            assertEquals(imported.getOrThrow().id, controller.state.value.activeTheme.id)
+            assertTrue(controller.importThemeJson("invalid").isFailure)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun `remote sync pull keeps activeTheme unchanged on new remote theme and falls back on remote deletion`() = runBlocking {
+        var now = 10_000L
+        val repo = newRepository()
+        val files = linkedMapOf<String, Pair<DriveFileMetadata, ByteArray>>()
+        val changeLog = mutableListOf<DriveChange>()
+        var nextId = 1
+
+        val fakeTransport = object : UnauthorizedTransport() {
+            override suspend fun ensureFolder(accessToken: String, name: String, parentId: String?): String = "folder-$name"
+            override suspend fun listFiles(accessToken: String, parentId: String): List<DriveFileMetadata> =
+                files.values.map { it.first }.filter { it.parentId == parentId }
+            override suspend fun uploadFile(
+                accessToken: String,
+                parentId: String,
+                name: String,
+                mimeType: String,
+                bytes: ByteArray,
+                existingFileId: String?,
+            ): DriveFileMetadata {
+                val id = existingFileId ?: "f-${nextId++}"
+                val meta = DriveFileMetadata(id, name, parentId, mimeType)
+                files[id] = meta to bytes.copyOf()
+                return meta
+            }
+            override suspend fun downloadFile(accessToken: String, fileId: String): ByteArray? =
+                files[fileId]?.second?.copyOf()
+            override suspend fun deleteFile(accessToken: String, fileId: String) {
+                files.remove(fileId)
+            }
+            override suspend fun getStartPageToken(accessToken: String): String =
+                synchronized(changeLog) { changeLog.size.toString() }
+            override suspend fun listChanges(accessToken: String, pageToken: String): DriveChangesPage =
+                synchronized(changeLog) {
+                    val fromIndex = pageToken.toIntOrNull()?.coerceIn(0, changeLog.size) ?: changeLog.size
+                    DriveChangesPage(
+                        changes = changeLog.subList(fromIndex, changeLog.size).toList(),
+                        newStartPageToken = changeLog.size.toString(),
+                    )
+                }
+        }
+
+        val controller = createController(
+            repository = repo,
+            tokenStore = InMemoryTokenStore(OAuthTokens("acc", "ref", 999_999L)),
+            transport = fakeTransport,
+            debounceMs = 60_000L,
+            clock = { now += 10; now },
+        )
+        try {
+            val activeCustom = SketchfyThemeDefinition(
+                id = ThemeId("mobile-active-custom"),
+                name = "Mobile Custom",
+                isDark = true,
+                palette = BuiltInThemes.DefaultDark.palette,
+            )
+            controller.saveCustomTheme(activeCustom)
+            assertEquals(activeCustom.id, controller.state.value.activeTheme.id)
+            controller.syncNowAndAwait(isBackground = true)
+            assertTrue(files.values.any { (meta, _) -> meta.name == "${activeCustom.id.value}.json" })
+
+            // Remote adds another custom Theme -> availableThemes updates, activeTheme does NOT switch
+            val otherRemote = SketchfyThemeDefinition(
+                id = ThemeId("remote-other"),
+                name = "Other Remote",
+                isDark = false,
+                palette = BuiltInThemes.DefaultLight.palette,
+                updatedAtEpochMs = now + 100L,
+            )
+            val otherBytes = SketchfyJson.encodeToString(SketchfyThemeDefinition.serializer(), otherRemote).encodeToByteArray()
+            val otherMeta = DriveFileMetadata("f-other", "${otherRemote.id.value}.json", "folder-themes", "application/json")
+            files["f-other"] = otherMeta to otherBytes
+            synchronized(changeLog) {
+                changeLog.add(DriveChange(fileId = "f-other", removed = false, file = otherMeta))
+            }
+            controller.syncNowAndAwait(isBackground = true)
+            assertTrue(controller.state.value.availableThemes.any { it.id == otherRemote.id })
+            assertEquals(activeCustom.id, controller.state.value.activeTheme.id)
+
+            // Remote deletes the active custom Theme -> activeTheme falls back to Catppuccin Mocha
+            val activeFileKey = files.entries.first { (_, pair) -> pair.first.name == "${activeCustom.id.value}.json" }.key
+            files.remove(activeFileKey)
+            synchronized(changeLog) {
+                changeLog.add(DriveChange(fileId = activeFileKey, removed = true, file = null))
+            }
+            controller.syncNowAndAwait(isBackground = true)
+            assertTrue(controller.state.value.availableThemes.none { it.id == activeCustom.id })
+            assertEquals(BuiltInThemes.CatppuccinMocha, controller.state.value.activeTheme)
+        } finally {
+            controller.close()
+        }
+    }
+
     private open class UnauthorizedTransport : DriveTransport {
         override suspend fun ensureFolder(accessToken: String, name: String, parentId: String?): String =
             throw DriveTransportException.Unauthorized()
@@ -421,7 +599,7 @@ class AndroidWorkspaceControllerTest {
         ): DriveFileMetadata = throw DriveTransportException.Unauthorized()
         override suspend fun downloadFile(accessToken: String, fileId: String): ByteArray? =
             throw DriveTransportException.Unauthorized()
-        override suspend fun deleteFile(accessToken: String, fileId: String) =
+        override suspend fun deleteFile(accessToken: String, fileId: String): Unit =
             throw DriveTransportException.Unauthorized()
         override suspend fun getStartPageToken(accessToken: String): String =
             throw DriveTransportException.Unauthorized()

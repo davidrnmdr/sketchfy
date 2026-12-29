@@ -7,13 +7,17 @@ import com.sketchfy.data.NoteRepository
 import com.sketchfy.data.ResolvedLink
 import com.sketchfy.data.SearchHit
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.HeadingBlock
 import com.sketchfy.domain.model.ImageBlock
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
+import com.sketchfy.domain.model.SketchfyThemeDefinition
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.domain.model.ThemeId
+import com.sketchfy.domain.model.ThemeJsonCodec
 import com.sketchfy.export.ExportSummary
 import com.sketchfy.export.VaultExporter
 import com.sketchfy.graph.RawNoteEdge
@@ -46,6 +50,7 @@ import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 
 private const val DEFAULT_SYNC_DEBOUNCE_MS = 4_000L
+private const val MAX_THEME_NAME_LENGTH = 60
 
 enum class WorkspaceView {
     EDITOR,
@@ -107,6 +112,8 @@ data class DesktopWorkspaceState(
     val exportState: DesktopExportState = DesktopExportState(),
     val syncReloadGeneration: Int = 0,
     val toastMessage: String? = null,
+    val availableThemes: List<SketchfyThemeDefinition> = BuiltInThemes.all,
+    val activeTheme: SketchfyThemeDefinition = BuiltInThemes.CatppuccinMocha,
 )
 
 class DesktopWorkspaceController(
@@ -337,6 +344,8 @@ class DesktopWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
+        val availableThemes = repository.listAllAvailableThemes()
+        val activeTheme = repository.resolveActiveTheme()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
@@ -373,6 +382,8 @@ class DesktopWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
+        val availableThemes = repository.listAllAvailableThemes()
+        val activeTheme = repository.resolveActiveTheme()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
@@ -404,6 +415,8 @@ class DesktopWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
+        val availableThemes = repository.listAllAvailableThemes()
+        val activeTheme = repository.resolveActiveTheme()
         _state.update { current ->
             current.copy(
                 activeNotes = activeNotes,
@@ -498,6 +511,66 @@ class DesktopWorkspaceController(
     fun closeGraph() {
         _state.update { it.copy(activeView = WorkspaceView.EDITOR) }
     }
+
+    fun selectTheme(id: ThemeId) {
+        repository.setActiveThemeId(id)
+        val activeTheme = repository.resolveActiveTheme()
+        _state.update { it.copy(activeTheme = activeTheme) }
+    }
+
+    fun saveCustomTheme(theme: SketchfyThemeDefinition) {
+        val existing = repository.getCustomTheme(theme.id)
+        val isNew = existing == null || existing.deletedAtEpochMs != null
+        val stamped = theme.copy(
+            name = theme.name.trim(),
+            isBuiltIn = false,
+            updatedAtEpochMs = clock(),
+            deletedAtEpochMs = null,
+        )
+        repository.saveCustomTheme(stamped)
+        if (isNew || repository.getActiveThemeId() == stamped.id) {
+            repository.setActiveThemeId(stamped.id)
+        }
+        refreshThemesState()
+        scheduleDebouncedSync()
+    }
+
+    fun duplicateTheme(sourceId: ThemeId): SketchfyThemeDefinition? {
+        val source = findTheme(sourceId) ?: return null
+        val copy = source.copy(
+            id = ThemeId.new(),
+            name = duplicatedThemeName(source.name),
+            isBuiltIn = false,
+            updatedAtEpochMs = clock(),
+            deletedAtEpochMs = null,
+        )
+        repository.saveCustomTheme(copy)
+        refreshThemesState()
+        scheduleDebouncedSync()
+        return copy
+    }
+
+    fun deleteCustomTheme(id: ThemeId) {
+        if (repository.softDeleteCustomTheme(id).isSuccess) {
+            if (repository.getActiveThemeId() == id) {
+                repository.setActiveThemeId(ThemeId.CATPPUCCIN_MOCHA)
+            }
+            refreshThemesState()
+            scheduleDebouncedSync()
+        }
+    }
+
+    fun importThemeJson(rawJson: String): Result<SketchfyThemeDefinition> =
+        ThemeJsonCodec.decodeFromTransfer(rawJson, nowEpochMs = clock())
+            .onSuccess { imported ->
+                repository.saveCustomTheme(imported)
+                repository.setActiveThemeId(imported.id)
+                refreshThemesState()
+                scheduleDebouncedSync()
+            }
+
+    fun exportThemeJson(id: ThemeId): String? =
+        findTheme(id)?.let(ThemeJsonCodec::encodeForTransfer)
 
     fun loadEditableOAuthConfig(): GoogleOAuthConfig? =
         syncDependencies?.loadOAuthConfig?.invoke()
@@ -759,13 +832,14 @@ class DesktopWorkspaceController(
             )
         }
 
+        val themePalette = _state.value.activeTheme.palette
         return syncScope.launch {
             try {
                 val summary = VaultExporter(
                     repo = repository,
                     inkStore = store,
                     imageStore = imageAssetStore,
-                ).exportToDirectory(outputDir)
+                ).exportToDirectory(outputDir, themePalette = themePalette)
                 val message = formatExportSummary(summary, outputDir)
                 _state.update {
                     it.copy(
@@ -1065,6 +1139,8 @@ class DesktopWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
+        val availableThemes = repository.listAllAvailableThemes()
+        val activeTheme = repository.resolveActiveTheme()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
@@ -1122,6 +1198,8 @@ class DesktopWorkspaceController(
                 editorState = nextEditor,
                 backlinks = if (activeNoteId == null) emptyList() else current.backlinks,
                 syncReloadGeneration = current.syncReloadGeneration + 1,
+                availableThemes = availableThemes,
+                activeTheme = activeTheme,
             )
         }
         activeNoteId?.let { refreshBacklinks(it) }
@@ -1225,7 +1303,26 @@ class DesktopWorkspaceController(
                 )
             },
             backlinks = backlinks,
+            availableThemes = repository.listAllAvailableThemes(),
+            activeTheme = repository.resolveActiveTheme(),
         )
+    }
+
+    private fun refreshThemesState() {
+        val availableThemes = repository.listAllAvailableThemes()
+        val activeTheme = repository.resolveActiveTheme()
+        _state.update { it.copy(availableThemes = availableThemes, activeTheme = activeTheme) }
+    }
+
+    private fun findTheme(id: ThemeId): SketchfyThemeDefinition? =
+        _state.value.availableThemes.firstOrNull { it.id == id }
+            ?: BuiltInThemes.byId(id)
+            ?: repository.getCustomTheme(id)?.takeIf { it.deletedAtEpochMs == null }
+
+    private fun duplicatedThemeName(sourceName: String): String {
+        val suffix = " Copy"
+        val base = sourceName.trim().take(MAX_THEME_NAME_LENGTH - suffix.length).trimEnd()
+        return "$base$suffix"
     }
 
     private fun loadActiveLinkEdges(): List<RawNoteEdge> =

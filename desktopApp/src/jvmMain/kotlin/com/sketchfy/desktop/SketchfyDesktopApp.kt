@@ -53,6 +53,7 @@ import com.sketchfy.desktop.auth.DesktopOAuthHelper
 import com.sketchfy.desktop.auth.DesktopTokenStore
 import com.sketchfy.desktop.stylus.Win32PointerBridge
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.InkCanvasBlock
 import com.sketchfy.graph.BlobGraphScreen
@@ -68,7 +69,6 @@ import com.sketchfy.ui.editor.ImageImportService
 import com.sketchfy.ui.editor.NoteEditorScreen
 import com.sketchfy.ui.help.ShortcutsHelpPanel
 import com.sketchfy.ui.search.QuickSearchModal
-import com.sketchfy.ui.theme.CatppuccinMocha
 import com.sketchfy.ui.theme.SketchfyTheme
 import com.sketchfy.ui.trash.TrashScreen
 import com.sketchfy.ui.tree.NoteTreeSidebar
@@ -138,7 +138,14 @@ fun main() = application {
                 saveOAuthConfig = oauthConfigStore::save,
                 transportFactory = { config -> KtorDriveTransport(http = httpClient, clientConfig = config) },
                 signInWithBrowser = { config ->
-                    DesktopOAuthHelper(clientConfig = config, http = httpClient).signInWithBrowser()
+                    DesktopOAuthHelper(
+                        clientConfig = config,
+                        http = httpClient,
+                        themePaletteProvider = {
+                            controllerRef.get()?.state?.value?.activeTheme?.palette
+                                ?: BuiltInThemes.CatppuccinMocha.palette
+                        },
+                    ).signInWithBrowser()
                 },
             ),
         )
@@ -197,15 +204,13 @@ fun main() = application {
             }
         }
 
-        SketchfyTheme {
-            SketchfyDesktopShell(
-                controller = controller,
-                inkCanvasStore = inkCanvasStore,
-                stylusSource = pointerBridge,
-                surfaceRegistry = surfaceRegistry,
-                parentFrame = window,
-            )
-        }
+        SketchfyDesktopShell(
+            controller = controller,
+            inkCanvasStore = inkCanvasStore,
+            stylusSource = pointerBridge,
+            surfaceRegistry = surfaceRegistry,
+            parentFrame = window,
+        )
     }
 }
 
@@ -283,11 +288,13 @@ private fun SketchfyDesktopShell(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(CatppuccinMocha.Base),
-    ) {
+    SketchfyTheme(theme = state.activeTheme) {
+        val colors = SketchfyTheme.colors
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background),
+        ) {
         Row(modifier = Modifier.fillMaxSize()) {
             NoteTreeSidebar(
                 nodes = visibleTreeNodes,
@@ -450,6 +457,8 @@ private fun SketchfyDesktopShell(
             isOpen = state.isSettingsOpen,
             syncState = state.syncState,
             exportState = state.exportState,
+            themes = state.availableThemes,
+            activeThemeId = state.activeTheme.id,
             loadInitialConfig = { controller.loadEditableOAuthConfig() },
             onSaveCredentials = { clientId, clientSecret ->
                 controller.saveOAuthConfig(clientId, clientSecret)
@@ -467,6 +476,19 @@ private fun SketchfyDesktopShell(
                     controller.exportVaultToDirectory(dir)
                 }
             },
+            onSelectTheme = { controller.selectTheme(it) },
+            onSaveCustomTheme = { controller.saveCustomTheme(it) },
+            onDuplicateTheme = { controller.duplicateTheme(it) },
+            onDeleteCustomTheme = { controller.deleteCustomTheme(it) },
+            onImportThemeJson = { controller.importThemeJson(it) },
+            onCopyThemeJson = { themeId ->
+                val json = controller.exportThemeJson(themeId)
+                if (json != null && DesktopClipboard.copyTextToSystemClipboard(json)) {
+                    controller.showToast("Theme JSON copied")
+                } else {
+                    controller.showToast("Could not copy Theme JSON")
+                }
+            },
             onDismiss = { controller.closeSettings() },
         )
 
@@ -479,6 +501,7 @@ private fun SketchfyDesktopShell(
                     .padding(20.dp),
             )
         }
+    }
     }
 }
 
@@ -505,10 +528,11 @@ private fun pickAndImportImage(
 
 @Composable
 private fun EmptyWorkspaceView(onCreateNote: () -> Unit) {
+    val colors = SketchfyTheme.colors
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Base)
+            .background(colors.background)
             .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -517,13 +541,13 @@ private fun EmptyWorkspaceView(onCreateNote: () -> Unit) {
             text = "No active notes",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            color = CatppuccinMocha.Text,
+            color = colors.text,
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = "Create a new note or restore one from Trash.",
             style = MaterialTheme.typography.bodySmall,
-            color = CatppuccinMocha.Subtext0,
+            color = colors.subtext0,
         )
         Spacer(modifier = Modifier.height(16.dp))
         Surface(
@@ -531,15 +555,15 @@ private fun EmptyWorkspaceView(onCreateNote: () -> Unit) {
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onCreateNote),
             shape = RoundedCornerShape(8.dp),
-            color = CatppuccinMocha.Mauve.copy(alpha = 0.18f),
-            border = BorderStroke(1.dp, CatppuccinMocha.Mauve.copy(alpha = 0.5f)),
+            color = colors.primary.copy(alpha = 0.18f),
+            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.5f)),
         ) {
             Text(
                 text = "+ New Note",
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
-                color = CatppuccinMocha.Mauve,
+                color = colors.primary,
             )
         }
     }
@@ -551,13 +575,14 @@ private fun WorkspaceToastBanner(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     Surface(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onDismiss),
         shape = RoundedCornerShape(8.dp),
-        color = CatppuccinMocha.Surface0,
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface2),
+        color = colors.surface0,
+        border = BorderStroke(1.dp, colors.surface2),
         shadowElevation = 8.dp,
     ) {
         Row(
@@ -568,13 +593,13 @@ private fun WorkspaceToastBanner(
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodySmall,
-                color = CatppuccinMocha.Text,
+                color = colors.text,
             )
             Text(
                 text = "×",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
-                color = CatppuccinMocha.Subtext0,
+                color = colors.subtext0,
             )
         }
     }

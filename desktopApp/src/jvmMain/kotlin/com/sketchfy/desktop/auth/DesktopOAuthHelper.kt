@@ -1,5 +1,8 @@
 package com.sketchfy.desktop.auth
 
+import com.sketchfy.domain.model.BuiltInThemes
+import com.sketchfy.domain.model.ThemeJsonCodec
+import com.sketchfy.domain.model.ThemePalette
 import com.sketchfy.sync.GoogleOAuthConfig
 import com.sketchfy.sync.GoogleOAuthUrlBuilder
 import com.sketchfy.sync.KtorDriveTransport
@@ -279,6 +282,7 @@ class DesktopOAuthHelper(
     private val openBrowser: (URI) -> Unit = ::openSystemBrowser,
     private val timeoutMs: Long = DEFAULT_AUTH_TIMEOUT_MS,
     private val serverFactory: (InetSocketAddress) -> HttpServer = { addr -> HttpServer.create(addr, 0) },
+    private val themePaletteProvider: () -> ThemePalette = { BuiltInThemes.CatppuccinMocha.palette },
 ) {
     constructor(clientConfig: GoogleOAuthConfig) : this(
         clientConfig = clientConfig,
@@ -432,7 +436,13 @@ class DesktopOAuthHelper(
         message: String,
         isError: Boolean,
     ) {
-        val accent = if (isError) "#f38ba8" else "#a6e3a1"
+        val palette = themePaletteProvider()
+        val bg = ThemeJsonCodec.formatHexRgb(palette.background)
+        val panel = ThemeJsonCodec.formatHexRgb(palette.panel)
+        val border = ThemeJsonCodec.formatHexRgb(palette.surface1)
+        val text = ThemeJsonCodec.formatHexRgb(palette.text)
+        val subtext = ThemeJsonCodec.formatHexRgb(palette.subtext1)
+        val accent = ThemeJsonCodec.formatHexRgb(if (isError) palette.danger else palette.success)
         val html = """
             <!DOCTYPE html>
             <html lang="en">
@@ -446,16 +456,16 @@ class DesktopOAuthHelper(
                   display: flex;
                   align-items: center;
                   justify-content: center;
-                  background: #1e1e2e;
-                  color: #cdd6f4;
+                  background: $bg;
+                  color: $text;
                   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
                 }
                 .card {
                   max-width: 440px;
                   padding: 28px 32px;
                   border-radius: 12px;
-                  background: #181825;
-                  border: 1px solid #45475a;
+                  background: $panel;
+                  border: 1px solid $border;
                   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
                 }
                 h1 {
@@ -467,7 +477,7 @@ class DesktopOAuthHelper(
                   margin: 0;
                   font-size: 14px;
                   line-height: 1.5;
-                  color: #bac2de;
+                  color: $subtext;
                 }
               </style>
             </head>

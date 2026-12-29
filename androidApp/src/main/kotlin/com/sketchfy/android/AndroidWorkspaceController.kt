@@ -9,13 +9,17 @@ import com.sketchfy.data.ResolvedLink
 import com.sketchfy.data.SearchHit
 import com.sketchfy.domain.model.Block
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CodeBlock
 import com.sketchfy.domain.model.HeadingBlock
 import com.sketchfy.domain.model.ImageBlock
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
+import com.sketchfy.domain.model.SketchfyThemeDefinition
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.domain.model.ThemeId
+import com.sketchfy.domain.model.ThemeJsonCodec
 import com.sketchfy.graph.RawNoteEdge
 import com.sketchfy.sync.DriveSyncEngine
 import com.sketchfy.sync.DriveTransport
@@ -46,6 +50,7 @@ import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 
 private const val DEFAULT_SYNC_DEBOUNCE_MS = 4_000L
+private const val MAX_THEME_NAME_LENGTH = 60
 
 enum class AndroidWorkspaceView {
     EDITOR,
@@ -100,6 +105,8 @@ data class AndroidWorkspaceState(
     val syncState: AndroidSyncState = AndroidSyncState(),
     val syncReloadGeneration: Int = 0,
     val toastMessage: String? = null,
+    val availableThemes: List<SketchfyThemeDefinition> = BuiltInThemes.all,
+    val activeTheme: SketchfyThemeDefinition = BuiltInThemes.CatppuccinMocha,
 )
 
 class AndroidWorkspaceController(
@@ -325,6 +332,8 @@ class AndroidWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
+        val availableThemes = repository.listAllAvailableThemes()
+        val activeTheme = repository.resolveActiveTheme()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
@@ -358,6 +367,8 @@ class AndroidWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
+        val availableThemes = repository.listAllAvailableThemes()
+        val activeTheme = repository.resolveActiveTheme()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
@@ -462,6 +473,66 @@ class AndroidWorkspaceController(
     fun closeSettings() {
         _state.update { it.copy(isSettingsOpen = false) }
     }
+
+    fun selectTheme(id: ThemeId) {
+        repository.setActiveThemeId(id)
+        val activeTheme = repository.resolveActiveTheme()
+        _state.update { it.copy(activeTheme = activeTheme) }
+    }
+
+    fun saveCustomTheme(theme: SketchfyThemeDefinition) {
+        val existing = repository.getCustomTheme(theme.id)
+        val isNew = existing == null || existing.deletedAtEpochMs != null
+        val stamped = theme.copy(
+            name = theme.name.trim(),
+            isBuiltIn = false,
+            updatedAtEpochMs = clock(),
+            deletedAtEpochMs = null,
+        )
+        repository.saveCustomTheme(stamped)
+        if (isNew || repository.getActiveThemeId() == stamped.id) {
+            repository.setActiveThemeId(stamped.id)
+        }
+        refreshThemesState()
+        scheduleDebouncedSync()
+    }
+
+    fun duplicateTheme(sourceId: ThemeId): SketchfyThemeDefinition? {
+        val source = findTheme(sourceId) ?: return null
+        val copy = source.copy(
+            id = ThemeId.new(),
+            name = duplicatedThemeName(source.name),
+            isBuiltIn = false,
+            updatedAtEpochMs = clock(),
+            deletedAtEpochMs = null,
+        )
+        repository.saveCustomTheme(copy)
+        refreshThemesState()
+        scheduleDebouncedSync()
+        return copy
+    }
+
+    fun deleteCustomTheme(id: ThemeId) {
+        if (repository.softDeleteCustomTheme(id).isSuccess) {
+            if (repository.getActiveThemeId() == id) {
+                repository.setActiveThemeId(ThemeId.CATPPUCCIN_MOCHA)
+            }
+            refreshThemesState()
+            scheduleDebouncedSync()
+        }
+    }
+
+    fun importThemeJson(rawJson: String): Result<SketchfyThemeDefinition> =
+        ThemeJsonCodec.decodeFromTransfer(rawJson, nowEpochMs = clock())
+            .onSuccess { imported ->
+                repository.saveCustomTheme(imported)
+                repository.setActiveThemeId(imported.id)
+                refreshThemesState()
+                scheduleDebouncedSync()
+            }
+
+    fun exportThemeJson(id: ThemeId): String? =
+        findTheme(id)?.let(ThemeJsonCodec::encodeForTransfer)
 
     fun saveClientId(clientId: String): Boolean {
         val trimmed = clientId.trim()
@@ -1086,6 +1157,8 @@ class AndroidWorkspaceController(
         val activeNotes = repository.listActiveNotes()
         val trashedNotes = repository.listTrashedNotes()
         val activeLinkEdges = loadActiveLinkEdges()
+        val availableThemes = repository.listAllAvailableThemes()
+        val activeTheme = repository.resolveActiveTheme()
 
         var activeNoteId: NoteId? = null
         _state.update { current ->
@@ -1137,6 +1210,8 @@ class AndroidWorkspaceController(
                 editorState = nextEditor,
                 backlinks = if (activeNoteId == null) emptyList() else current.backlinks,
                 syncReloadGeneration = current.syncReloadGeneration + 1,
+                availableThemes = availableThemes,
+                activeTheme = activeTheme,
             )
         }
         activeNoteId?.let { refreshBacklinks(it) }
@@ -1160,7 +1235,26 @@ class AndroidWorkspaceController(
             activeLinkEdges = loadActiveLinkEdges(),
             editorState = initialNote?.let { BlockEditorState(note = it, focusedBlockId = null) },
             backlinks = backlinks,
+            availableThemes = repository.listAllAvailableThemes(),
+            activeTheme = repository.resolveActiveTheme(),
         )
+    }
+
+    private fun refreshThemesState() {
+        val availableThemes = repository.listAllAvailableThemes()
+        val activeTheme = repository.resolveActiveTheme()
+        _state.update { it.copy(availableThemes = availableThemes, activeTheme = activeTheme) }
+    }
+
+    private fun findTheme(id: ThemeId): SketchfyThemeDefinition? =
+        _state.value.availableThemes.firstOrNull { it.id == id }
+            ?: BuiltInThemes.byId(id)
+            ?: repository.getCustomTheme(id)?.takeIf { it.deletedAtEpochMs == null }
+
+    private fun duplicatedThemeName(sourceName: String): String {
+        val suffix = " Copy"
+        val base = sourceName.trim().take(MAX_THEME_NAME_LENGTH - suffix.length).trimEnd()
+        return "$base$suffix"
     }
 
     private fun createWelcomeNote(): Note {

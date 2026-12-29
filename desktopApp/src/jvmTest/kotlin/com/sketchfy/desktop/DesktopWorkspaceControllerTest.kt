@@ -6,19 +6,25 @@ import com.sketchfy.data.JvmInkCanvasStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.db.SketchfyDatabase
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.HeadingBlock
 import com.sketchfy.domain.model.ImageBlock
 import com.sketchfy.domain.model.InkCanvasBlock
+import com.sketchfy.domain.model.InkCanvasData
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.PaperBackground
 import com.sketchfy.domain.model.SketchfyJson
+import com.sketchfy.domain.model.SketchfyThemeDefinition
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.domain.model.ThemeId
+import com.sketchfy.domain.model.ThemeJsonCodec
 import com.sketchfy.graph.RawNoteEdge
 import com.sketchfy.sync.DriveChangesPage
 import com.sketchfy.sync.DriveFileMetadata
+import com.sketchfy.sync.DriveSyncEngine
 import com.sketchfy.sync.DriveTransport
 import com.sketchfy.sync.DriveTransportException
 import com.sketchfy.sync.GoogleOAuthConfig
@@ -1100,6 +1106,169 @@ class DesktopWorkspaceControllerTest {
         } finally {
             controller.close()
             driver.close()
+        }
+    }
+
+    @Test
+    fun `theme management loads persists duplicates deletes imports exports and tracks dirty sync`() = withTempVault { vaultDir ->
+        var now = 10_000L
+        val clock = { now += 10; now }
+        val driver1 = DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db"))
+        val repo1 = NoteRepository(db = SketchfyDatabase(driver1), clock = clock)
+        val imageStore1 = JvmImageAssetStore(vaultDir)
+
+        val preExisting = SketchfyThemeDefinition(
+            id = ThemeId("custom-saved"),
+            name = "Pre-existing",
+            isDark = true,
+            palette = BuiltInThemes.DefaultDark.palette,
+            updatedAtEpochMs = 5_000L,
+        )
+        repo1.saveCustomTheme(preExisting, markDirty = false)
+        repo1.setActiveThemeId(preExisting.id)
+
+        val controller1 = DesktopWorkspaceController(
+            repository = repo1,
+            imageAssetStore = imageStore1,
+            clock = clock,
+        )
+        try {
+            val initial = controller1.state.value
+            assertEquals(4, initial.availableThemes.size)
+            assertEquals(preExisting.id, initial.activeTheme.id)
+
+            // selectTheme updates activeTheme immediately and does NOT mark sync_dirty
+            controller1.selectTheme(ThemeId.DEFAULT_LIGHT)
+            assertEquals(BuiltInThemes.DefaultLight, controller1.state.value.activeTheme)
+            assertTrue(repo1.listDirtyEntries().none { it.entityType == DriveSyncEngine.ENTITY_TYPE_THEME })
+
+            // saveCustomTheme creates & selects new custom Theme and marks it dirty
+            val created = SketchfyThemeDefinition(
+                id = ThemeId("custom-ocean"),
+                name = "Ocean Dusk",
+                isDark = true,
+                palette = BuiltInThemes.CatppuccinMocha.palette.copy(panel = 0xFF102030L.toInt()),
+            )
+            controller1.saveCustomTheme(created)
+            assertEquals(created.id, controller1.state.value.activeTheme.id)
+            assertTrue(controller1.state.value.availableThemes.any { it.id == created.id })
+            assertTrue(
+                repo1.listDirtyEntries().any {
+                    it.entityType == DriveSyncEngine.ENTITY_TYPE_THEME && it.entityId == created.id.value
+                },
+            )
+
+            // Updating the active custom Theme refreshes activeTheme in place
+            val updatedActive = created.copy(name = "Ocean Night")
+            controller1.saveCustomTheme(updatedActive)
+            assertEquals("Ocean Night", controller1.state.value.activeTheme.name)
+
+            // duplicateTheme creates a non-built-in copy and truncates long names cleanly to <= 60 chars
+            val mochaCopy = assertNotNull(controller1.duplicateTheme(ThemeId.CATPPUCCIN_MOCHA))
+            assertFalse(mochaCopy.isBuiltIn)
+            assertEquals("Catppuccin Mocha Copy", mochaCopy.name)
+            assertTrue(controller1.state.value.availableThemes.any { it.id == mochaCopy.id })
+
+            val longNameTheme = SketchfyThemeDefinition(
+                id = ThemeId("custom-long"),
+                name = "A".repeat(60),
+                isDark = false,
+                palette = BuiltInThemes.DefaultLight.palette,
+            )
+            controller1.saveCustomTheme(longNameTheme)
+            val longCopy = assertNotNull(controller1.duplicateTheme(longNameTheme.id))
+            assertTrue(longCopy.name.length <= 60)
+            assertTrue(longCopy.name.endsWith(" Copy"))
+
+            // Deleting the active custom Theme falls back to Catppuccin Mocha
+            controller1.selectTheme(created.id)
+            assertEquals(created.id, controller1.state.value.activeTheme.id)
+            controller1.deleteCustomTheme(created.id)
+            assertEquals(BuiltInThemes.CatppuccinMocha, controller1.state.value.activeTheme)
+            assertTrue(controller1.state.value.availableThemes.none { it.id == created.id })
+
+            // exportThemeJson works for built-in and custom Themes and returns null for unknown IDs
+            val exportedBuiltIn = assertNotNull(controller1.exportThemeJson(ThemeId.DEFAULT_LIGHT))
+            assertTrue(exportedBuiltIn.contains("Default Light"))
+            assertNull(controller1.exportThemeJson(ThemeId("does-not-exist")))
+
+            // importThemeJson creates & selects valid custom Theme and fails cleanly on invalid JSON
+            val importedResult = controller1.importThemeJson(exportedBuiltIn)
+            assertTrue(importedResult.isSuccess)
+            val imported = importedResult.getOrThrow()
+            assertFalse(imported.isBuiltIn)
+            assertEquals(imported.id, controller1.state.value.activeTheme.id)
+
+            val invalidResult = controller1.importThemeJson("{ not valid json")
+            assertTrue(invalidResult.isFailure)
+        } finally {
+            controller1.close()
+            driver1.close()
+        }
+
+        // Restarting controller restores persisted activeTheme
+        val driver2 = DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db"))
+        val repo2 = NoteRepository(db = SketchfyDatabase(driver2), clock = clock)
+        val controller2 = DesktopWorkspaceController(
+            repository = repo2,
+            imageAssetStore = JvmImageAssetStore(vaultDir),
+            clock = clock,
+        )
+        try {
+            assertEquals("Default Light", controller2.state.value.activeTheme.name)
+            assertFalse(controller2.state.value.activeTheme.isBuiltIn)
+            assertTrue(controller2.state.value.availableThemes.size >= 5)
+        } finally {
+            controller2.close()
+            driver2.close()
+        }
+    }
+
+    @Test
+    fun `exportVaultToDirectory exports ink canvas SVG using active theme palette`() = withTempVault { vaultDir ->
+        runBlocking {
+            val driver = DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db"))
+            val exportDir = Files.createTempDirectory("sketchfy-theme-export-")
+            val repo = NoteRepository(db = SketchfyDatabase(driver), clock = { 5_000L })
+            val inkStore = JvmInkCanvasStore(vaultDir)
+            val imageStore = JvmImageAssetStore(vaultDir)
+            val canvasId = CanvasId("theme-svg-canvas")
+            inkStore.save(InkCanvasData(canvasId = canvasId, strokes = emptyList(), updatedAtEpochMs = 5_000L))
+
+            val controller = DesktopWorkspaceController(
+                repository = repo,
+                imageAssetStore = imageStore,
+                inkCanvasStore = inkStore,
+                clock = { 5_000L },
+            )
+            try {
+                val activeNote = controller.state.value.editorState!!.note
+                controller.dispatchEditorAction(
+                    EditorAction.InsertBlockAfter(
+                        afterBlockId = activeNote.blocks.last().id,
+                        block = InkCanvasBlock(
+                            id = BlockId("ink-block-1"),
+                            updatedAtEpochMs = 5_000L,
+                            canvasId = canvasId,
+                        ),
+                    ),
+                )
+                controller.selectTheme(ThemeId.DEFAULT_LIGHT)
+
+                val job = assertNotNull(controller.exportVaultToDirectory(exportDir.toString()))
+                job.join()
+
+                val svgFile = exportDir.resolve("ink").resolve("${canvasId.value}.svg")
+                assertTrue(Files.isRegularFile(svgFile), "Expected exported SVG at $svgFile")
+                val svg = Files.readString(svgFile)
+                val expectedFill = ThemeJsonCodec.formatHexRgb(BuiltInThemes.DefaultLight.palette.panel)
+                assertEquals("#f6f7fa", expectedFill)
+                assertTrue(svg.contains("fill=\"#f6f7fa\""), "Expected light paper fill in SVG:\n$svg")
+            } finally {
+                controller.close()
+                driver.close()
+                exportDir.toFile().deleteRecursively()
+            }
         }
     }
 }

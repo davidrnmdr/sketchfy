@@ -1,7 +1,6 @@
 package com.sketchfy.ui.editor
 
 import com.sketchfy.domain.model.BuiltInThemes
-import com.sketchfy.ui.theme.CatppuccinMocha
 import com.sketchfy.ui.theme.toComposeColors
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -9,6 +8,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class LaTeXSafetyAndHighlighterTest {
+    private val mochaColors = BuiltInThemes.CatppuccinMocha.toComposeColors()
 
     @Test
     fun safePrepareLatexAcceptsValidFormulasAndEscapedBraces() {
@@ -53,13 +53,13 @@ class LaTeXSafetyAndHighlighterTest {
         assertEquals(source, highlighted.text)
 
         val keywordColors = highlighted.spanStyles
-            .filter { it.item.color == CatppuccinMocha.Mauve }
+            .filter { it.item.color == mochaColors.primary }
             .map { source.substring(it.start, it.end) }
         val stringColors = highlighted.spanStyles
-            .filter { it.item.color == CatppuccinMocha.Green }
+            .filter { it.item.color == mochaColors.success }
             .map { source.substring(it.start, it.end) }
         val commentColors = highlighted.spanStyles
-            .filter { it.item.color == CatppuccinMocha.Overlay1 }
+            .filter { it.item.color == mochaColors.overlay1 }
             .map { source.substring(it.start, it.end) }
 
         assertTrue("fun" in keywordColors && "val" in keywordColors, "Expected keyword spans, got $keywordColors")
@@ -68,7 +68,7 @@ class LaTeXSafetyAndHighlighterTest {
 
         val withNumbers = highlightCode("val n = 42 + 3.14", "kotlin")
         val numberTokens = withNumbers.spanStyles
-            .filter { it.item.color == CatppuccinMocha.Peach }
+            .filter { it.item.color == mochaColors.warm }
             .map { withNumbers.text.substring(it.start, it.end) }
         assertEquals(listOf("42", "3.14"), numberTokens)
     }
@@ -77,14 +77,14 @@ class LaTeXSafetyAndHighlighterTest {
     fun highlightCodeSupportsPythonSqlAndPlainText() {
         val py = "def foo(): return 'bar' # comment"
         val pyHighlighted = highlightCode(py, "python")
-        assertTrue(pyHighlighted.spanStyles.any { it.item.color == CatppuccinMocha.Mauve && py.substring(it.start, it.end) == "def" })
-        assertTrue(pyHighlighted.spanStyles.any { it.item.color == CatppuccinMocha.Green && py.substring(it.start, it.end) == "'bar'" })
-        assertTrue(pyHighlighted.spanStyles.any { it.item.color == CatppuccinMocha.Overlay1 && py.substring(it.start, it.end) == "# comment" })
+        assertTrue(pyHighlighted.spanStyles.any { it.item.color == mochaColors.primary && py.substring(it.start, it.end) == "def" })
+        assertTrue(pyHighlighted.spanStyles.any { it.item.color == mochaColors.success && py.substring(it.start, it.end) == "'bar'" })
+        assertTrue(pyHighlighted.spanStyles.any { it.item.color == mochaColors.overlay1 && py.substring(it.start, it.end) == "# comment" })
 
         val sql = "SELECT id FROM notes -- query"
         val sqlHighlighted = highlightCode(sql, "sql")
-        assertTrue(sqlHighlighted.spanStyles.any { it.item.color == CatppuccinMocha.Mauve && sql.substring(it.start, it.end) == "SELECT" })
-        assertTrue(sqlHighlighted.spanStyles.any { it.item.color == CatppuccinMocha.Overlay1 && sql.substring(it.start, it.end) == "-- query" })
+        assertTrue(sqlHighlighted.spanStyles.any { it.item.color == mochaColors.primary && sql.substring(it.start, it.end) == "SELECT" })
+        assertTrue(sqlHighlighted.spanStyles.any { it.item.color == mochaColors.overlay1 && sql.substring(it.start, it.end) == "-- query" })
 
         val plain = highlightCode("fun main() // plain", "text")
         assertEquals("fun main() // plain", plain.text)
@@ -107,16 +107,16 @@ class LaTeXSafetyAndHighlighterTest {
         val tex = "\\frac{d}{dx} f'(x) = 2x % derivative"
         val highlighted = highlightCode(tex, "latex")
 
-        val stringSpans = highlighted.spanStyles.filter { it.item.color == CatppuccinMocha.Green }
+        val stringSpans = highlighted.spanStyles.filter { it.item.color == mochaColors.success }
         assertTrue(stringSpans.isEmpty(), "Expected no string spans in LaTeX derivative, got $stringSpans")
 
         val keywordSpans = highlighted.spanStyles
-            .filter { it.item.color == CatppuccinMocha.Mauve }
+            .filter { it.item.color == mochaColors.primary }
             .map { tex.substring(it.start, it.end) }
         assertTrue("\\frac" in keywordSpans, "Expected \\frac keyword span, got $keywordSpans")
 
         val commentSpans = highlighted.spanStyles
-            .filter { it.item.color == CatppuccinMocha.Overlay1 }
+            .filter { it.item.color == mochaColors.overlay1 }
             .map { tex.substring(it.start, it.end) }
         assertEquals(listOf("% derivative"), commentSpans)
     }
@@ -127,12 +127,12 @@ class LaTeXSafetyAndHighlighterTest {
         val highlighted = highlightCode(rust, "rust")
 
         val stringTokens = highlighted.spanStyles
-            .filter { it.item.color == CatppuccinMocha.Green }
+            .filter { it.item.color == mochaColors.success }
             .map { rust.substring(it.start, it.end) }
         assertEquals(listOf("'x'", "'\\n'"), stringTokens)
 
         val keywordTokens = highlighted.spanStyles
-            .filter { it.item.color == CatppuccinMocha.Mauve }
+            .filter { it.item.color == mochaColors.primary }
             .map { rust.substring(it.start, it.end) }
         assertTrue("fn" in keywordTokens && "let" in keywordTokens, "Expected fn/let keywords, got $keywordTokens")
     }
@@ -156,8 +156,8 @@ class LaTeXSafetyAndHighlighterTest {
         assertEquals(listOf("val"), keywordSpans)
         assertEquals(listOf("1"), numberSpans)
         assertEquals(listOf("// c"), commentSpans)
-        assertTrue(highlighted.spanStyles.none { it.item.color == CatppuccinMocha.Mauve })
-        assertTrue(highlighted.spanStyles.none { it.item.color == CatppuccinMocha.Peach })
-        assertTrue(highlighted.spanStyles.none { it.item.color == CatppuccinMocha.Overlay1 })
+        assertTrue(highlighted.spanStyles.none { it.item.color == mochaColors.primary })
+        assertTrue(highlighted.spanStyles.none { it.item.color == mochaColors.warm })
+        assertTrue(highlighted.spanStyles.none { it.item.color == mochaColors.overlay1 })
     }
 }

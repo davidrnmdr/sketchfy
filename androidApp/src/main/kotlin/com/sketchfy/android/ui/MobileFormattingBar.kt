@@ -17,6 +17,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,7 +26,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.SketchfyTheme
 
 enum class MobileFormatAction(
     val label: String,
@@ -47,11 +48,11 @@ fun MobileFormattingBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(CatppuccinMocha.Mantle)
+            .background(SketchfyTheme.colors.panel)
             .imePadding()
             .navigationBarsPadding(),
     ) {
-        HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
+        HorizontalDivider(color = SketchfyTheme.colors.surface1, thickness = 1.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -82,7 +83,7 @@ private fun FormatActionChip(
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(8.dp),
-        color = CatppuccinMocha.Surface0,
+        color = SketchfyTheme.colors.surface0,
         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
     ) {
         Text(
@@ -96,10 +97,12 @@ private fun FormatActionChip(
     }
 }
 
+@Composable
+@ReadOnlyComposable
 private fun accentForFormatAction(action: MobileFormatAction): Color = when (action) {
-    MobileFormatAction.H1, MobileFormatAction.H2 -> CatppuccinMocha.Lavender
-    MobileFormatAction.MATH -> CatppuccinMocha.Peach
-    MobileFormatAction.CODE -> CatppuccinMocha.Teal
-    MobileFormatAction.IMAGE -> CatppuccinMocha.Green
-    MobileFormatAction.LINK -> CatppuccinMocha.Blue
+    MobileFormatAction.H1, MobileFormatAction.H2 -> SketchfyTheme.colors.secondary
+    MobileFormatAction.MATH -> SketchfyTheme.colors.warm
+    MobileFormatAction.CODE -> SketchfyTheme.colors.teal
+    MobileFormatAction.IMAGE -> SketchfyTheme.colors.success
+    MobileFormatAction.LINK -> SketchfyTheme.colors.blue
 }

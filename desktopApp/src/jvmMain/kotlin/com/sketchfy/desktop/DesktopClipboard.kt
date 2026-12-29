@@ -7,6 +7,7 @@ import java.awt.Frame
 import java.awt.Image
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.StringSelection
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -54,6 +55,10 @@ object DesktopClipboard {
         "jpeg" to "image/jpeg",
         "webp" to "image/webp",
     )
+
+    fun copyTextToSystemClipboard(text: String): Boolean = runCatching {
+        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
+    }.isSuccess
 
     fun readImageFromSystemClipboard(): ClipboardImagePayload? {
         val transferable = runCatching {

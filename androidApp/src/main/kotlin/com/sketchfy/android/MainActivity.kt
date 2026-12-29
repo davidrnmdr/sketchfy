@@ -1,5 +1,8 @@
 package com.sketchfy.android
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -46,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +73,8 @@ import com.sketchfy.android.ui.MobileFormattingBar
 import com.sketchfy.data.InkCanvasStore
 import com.sketchfy.domain.model.BlockId
 import com.sketchfy.domain.model.CanvasId
+import com.sketchfy.domain.model.SketchfyThemeDefinition
+import com.sketchfy.domain.model.ThemeId
 import com.sketchfy.graph.BlobGraphScreen
 import com.sketchfy.ink.ui.InkFocusOverlay
 import com.sketchfy.ink.ui.InkInteractionPolicy
@@ -77,7 +84,7 @@ import com.sketchfy.ui.editor.MAX_IMAGE_IMPORT_BYTES
 import com.sketchfy.ui.editor.NoteEditorScreen
 import com.sketchfy.ui.help.ShortcutsHelpPanel
 import com.sketchfy.ui.search.QuickSearchModal
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.AppearanceSettingsPanel
 import com.sketchfy.ui.theme.SketchfyTheme
 import com.sketchfy.ui.trash.TrashScreen
 import com.sketchfy.ui.tree.NoteTreeSidebar
@@ -95,10 +102,14 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicReference
 
-private const val MANTLE_ARGB = 0xFF181825.toInt()
 private const val TOAST_DURATION_MS = 3_500L
 private const val CUSTOM_TAB_RETURN_GRACE_MS = 400L
 private val SYNC_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+private enum class AndroidSettingsTab {
+    APPEARANCE,
+    SYNC,
+}
 
 class MainActivity : ComponentActivity() {
     private val app: SketchfyApplication
@@ -118,28 +129,52 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(MANTLE_ARGB),
-            navigationBarStyle = SystemBarStyle.dark(MANTLE_ARGB),
-        )
+        val initialTheme = app.controller.state.value.activeTheme
+        applySystemBarStyle(initialTheme)
         super.onCreate(savedInstanceState)
 
         app.oauthHelper.handleRedirectIntent(intent)
 
         setContent {
-            SketchfyTheme {
+            val state by app.controller.state.collectAsState()
+            val activeTheme = state.activeTheme
+
+            LaunchedEffect(activeTheme.id, activeTheme.isDark, activeTheme.palette.panel) {
+                applySystemBarStyle(activeTheme)
+            }
+
+            SketchfyTheme(theme = activeTheme) {
                 SketchfyAndroidShell(
                     controller = app.controller,
                     readOnlyInkStore = app.readOnlyInkStore,
                     onLaunchPhotoPicker = { afterBlockId -> launchPhotoPicker(afterBlockId) },
                     onStartSignIn = { clientId ->
                         app.controller.signInWithGoogle(clientId) { authUrl ->
-                            AndroidOAuthHelper.openChromeCustomTab(this, authUrl)
+                            val currentTheme = app.controller.state.value.activeTheme
+                            AndroidOAuthHelper.openChromeCustomTab(
+                                activity = this,
+                                url = authUrl,
+                                isDark = currentTheme.isDark,
+                                toolbarColorArgb = currentTheme.palette.panel,
+                            )
                         }
                     },
                 )
             }
         }
+    }
+
+    private fun applySystemBarStyle(theme: SketchfyThemeDefinition) {
+        val panelArgb = theme.palette.panel
+        val barStyle = if (theme.isDark) {
+            SystemBarStyle.dark(panelArgb)
+        } else {
+            SystemBarStyle.light(panelArgb, panelArgb)
+        }
+        enableEdgeToEdge(
+            statusBarStyle = barStyle,
+            navigationBarStyle = barStyle,
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -264,6 +299,8 @@ private fun SketchfyAndroidShell(
     onStartSignIn: (String) -> Unit,
 ) {
     val state by controller.state.collectAsState()
+    val colors = SketchfyTheme.colors
+    val context = LocalContext.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val visibleTreeNodes = remember(state.activeNotes, state.expandedNoteIds) {
@@ -271,6 +308,7 @@ private fun SketchfyAndroidShell(
     }
     val readOnlyInkPolicy = remember { InkInteractionPolicy(readOnly = true) }
     var focusedCanvasId by remember { mutableStateOf<CanvasId?>(null) }
+    var settingsInitialTab by remember { mutableStateOf(AndroidSettingsTab.APPEARANCE) }
 
     val activeNoteId = state.editorState?.note?.id
     LaunchedEffect(activeNoteId, state.activeView) {
@@ -305,15 +343,15 @@ private fun SketchfyAndroidShell(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Base),
+            .background(colors.background),
     ) {
         ModalNavigationDrawer(
             drawerState = drawerState,
             gesturesEnabled = focusedCanvasId == null && state.activeView != AndroidWorkspaceView.GRAPH,
             drawerContent = {
                 ModalDrawerSheet(
-                    drawerContainerColor = CatppuccinMocha.Mantle,
-                    drawerContentColor = CatppuccinMocha.Text,
+                    drawerContainerColor = colors.panel,
+                    drawerContentColor = colors.text,
                     modifier = Modifier.fillMaxHeight(),
                 ) {
                     NoteTreeSidebar(
@@ -351,6 +389,7 @@ private fun SketchfyAndroidShell(
                         syncStatusLabel = syncStatusBadgeLabel(state.syncState),
                         syncStatusColor = syncStatusColor(state.syncState.status),
                         onOpenSettings = {
+                            settingsInitialTab = AndroidSettingsTab.APPEARANCE
                             controller.openSettings()
                             scope.launch { drawerState.close() }
                         },
@@ -375,6 +414,7 @@ private fun SketchfyAndroidShell(
                         if (state.syncState.isSignedIn && state.syncState.status != AndroidSyncStatus.AUTH_REQUIRED) {
                             controller.syncNow()
                         } else {
+                            settingsInitialTab = AndroidSettingsTab.SYNC
                             controller.openSettings()
                         }
                     },
@@ -466,7 +506,7 @@ private fun SketchfyAndroidShell(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(CatppuccinMocha.Crust)
+                    .background(colors.backdrop)
                     .statusBarsPadding()
                     .navigationBarsPadding(),
             ) {
@@ -502,11 +542,29 @@ private fun SketchfyAndroidShell(
         if (state.isSettingsOpen) {
             AndroidSyncSettingsModal(
                 syncState = state.syncState,
+                themes = state.availableThemes,
+                activeThemeId = state.activeTheme.id,
+                initialTab = settingsInitialTab,
                 onSaveClientId = { controller.saveClientId(it) },
                 onSignIn = onStartSignIn,
                 onCancelSignIn = { controller.cancelSignIn("Google sign-in cancelled") },
                 onSignOut = { controller.signOut() },
                 onSyncNow = { controller.syncNow() },
+                onSelectTheme = { controller.selectTheme(it) },
+                onSaveCustomTheme = { controller.saveCustomTheme(it) },
+                onDuplicateTheme = { controller.duplicateTheme(it) },
+                onDeleteCustomTheme = { controller.deleteCustomTheme(it) },
+                onImportThemeJson = { controller.importThemeJson(it) },
+                onCopyThemeJson = { themeId ->
+                    val json = controller.exportThemeJson(themeId)
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    if (json != null && clipboard != null) {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Sketchfy Theme JSON", json))
+                        controller.showToast("Theme JSON copied")
+                    } else {
+                        controller.showToast("Could not copy Theme JSON")
+                    }
+                },
                 onDismiss = { controller.closeSettings() },
             )
         }
@@ -519,14 +577,14 @@ private fun SketchfyAndroidShell(
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { controller.dismissToast() },
                 shape = RoundedCornerShape(8.dp),
-                color = CatppuccinMocha.Surface0,
-                border = BorderStroke(1.dp, CatppuccinMocha.Surface2),
+                color = colors.surface0,
+                border = BorderStroke(1.dp, colors.surface2),
                 shadowElevation = 8.dp,
             ) {
                 Text(
                     text = message,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    color = CatppuccinMocha.Text,
+                    color = colors.text,
                     fontSize = 13.sp,
                 )
             }
@@ -542,11 +600,12 @@ private fun AndroidTopAppBar(
     onOpenSearch: () -> Unit,
     onSyncClick: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     val syncAccent = syncStatusColor(syncState.status)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(CatppuccinMocha.Mantle)
+            .background(colors.panel)
             .statusBarsPadding(),
     ) {
         Row(
@@ -558,13 +617,13 @@ private fun AndroidTopAppBar(
         ) {
             TopBarPillButton(
                 label = "☰",
-                accent = CatppuccinMocha.Text,
+                accent = colors.text,
                 onClick = onOpenMenu,
             )
             Text(
                 text = title,
                 modifier = Modifier.weight(1f),
-                color = CatppuccinMocha.Text,
+                color = colors.text,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -572,7 +631,7 @@ private fun AndroidTopAppBar(
             )
             TopBarPillButton(
                 label = "Search",
-                accent = CatppuccinMocha.Subtext1,
+                accent = colors.subtext1,
                 onClick = onOpenSearch,
             )
             TopBarPillButton(
@@ -581,7 +640,7 @@ private fun AndroidTopAppBar(
                 onClick = onSyncClick,
             )
         }
-        HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
+        HorizontalDivider(color = colors.surface1, thickness = 1.dp)
     }
 }
 
@@ -596,7 +655,7 @@ private fun TopBarPillButton(
             .clip(RoundedCornerShape(7.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(7.dp),
-        color = CatppuccinMocha.Surface0,
+        color = SketchfyTheme.colors.surface0,
         border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
     ) {
         Text(
@@ -612,21 +671,32 @@ private fun TopBarPillButton(
 @Composable
 private fun AndroidSyncSettingsModal(
     syncState: AndroidSyncState,
+    themes: List<SketchfyThemeDefinition>,
+    activeThemeId: ThemeId,
+    initialTab: AndroidSettingsTab,
     onSaveClientId: (String) -> Unit,
     onSignIn: (String) -> Unit,
     onCancelSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onSyncNow: () -> Unit,
+    onSelectTheme: (ThemeId) -> Unit,
+    onSaveCustomTheme: (SketchfyThemeDefinition) -> Unit,
+    onDuplicateTheme: (ThemeId) -> Unit,
+    onDeleteCustomTheme: (ThemeId) -> Unit,
+    onImportThemeJson: (String) -> Result<SketchfyThemeDefinition>,
+    onCopyThemeJson: (ThemeId) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     val clientIdState = remember(syncState.savedClientId) {
         TextFieldState(syncState.savedClientId)
     }
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Crust.copy(alpha = 0.78f))
+            .background(colors.backdrop.copy(alpha = 0.78f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -639,23 +709,20 @@ private fun AndroidSyncSettingsModal(
     ) {
         Surface(
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
+                .fillMaxHeight(0.86f)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {},
                 ),
             shape = RoundedCornerShape(12.dp),
-            color = CatppuccinMocha.Mantle,
-            border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+            color = colors.panel,
+            border = BorderStroke(1.dp, colors.surface1),
             shadowElevation = 16.dp,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -664,120 +731,160 @@ private fun AndroidSyncSettingsModal(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Google Drive Sync",
+                        text = "Settings",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = CatppuccinMocha.Text,
+                        color = colors.text,
                     )
                     TopBarPillButton(
                         label = "Close",
-                        accent = CatppuccinMocha.Subtext0,
+                        accent = colors.subtext0,
                         onClick = onDismiss,
                     )
                 }
 
-                HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
-
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AndroidSyncStatusCard(syncState)
+                    AndroidSettingsTabButton(
+                        label = "Appearance",
+                        selected = selectedTab == AndroidSettingsTab.APPEARANCE,
+                        onClick = { selectedTab = AndroidSettingsTab.APPEARANCE },
+                    )
+                    AndroidSettingsTabButton(
+                        label = "Sync",
+                        selected = selectedTab == AndroidSettingsTab.SYNC,
+                        onClick = { selectedTab = AndroidSettingsTab.SYNC },
+                    )
+                }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Android OAuth Client ID (PKCE)",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CatppuccinMocha.Lavender,
-                        )
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(6.dp),
-                            color = CatppuccinMocha.Base,
-                            border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                            ) {
-                                if (clientIdState.text.isEmpty()) {
-                                    Text(
-                                        text = "1234567890-xxxx.apps.googleusercontent.com",
-                                        style = TextStyle(
-                                            color = CatppuccinMocha.Overlay0,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 12.sp,
-                                        ),
-                                    )
-                                }
-                                BasicTextField(
-                                    state = clientIdState,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    lineLimits = TextFieldLineLimits.SingleLine,
-                                    textStyle = TextStyle(
-                                        color = CatppuccinMocha.Text,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                    ),
-                                    cursorBrush = SolidColor(CatppuccinMocha.Mauve),
-                                )
-                            }
-                        }
-                        Text(
-                            text = "Stored in Android Keystore EncryptedSharedPreferences. No client secret is needed on Android.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CatppuccinMocha.Overlay2,
-                        )
-                        Text(
-                            text = "In Google Cloud Console, enable Advanced settings → Custom URI scheme on your Android OAuth client (com.sketchfy.android).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CatppuccinMocha.Subtext0,
+                HorizontalDivider(color = colors.surface1, thickness = 1.dp)
+
+                when (selectedTab) {
+                    AndroidSettingsTab.APPEARANCE -> {
+                        AppearanceSettingsPanel(
+                            themes = themes,
+                            activeThemeId = activeThemeId,
+                            onSelectTheme = onSelectTheme,
+                            onSaveCustomTheme = onSaveCustomTheme,
+                            onDuplicateTheme = onDuplicateTheme,
+                            onDeleteCustomTheme = onDeleteCustomTheme,
+                            onImportThemeJson = onImportThemeJson,
+                            onCopyThemeJson = onCopyThemeJson,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(16.dp),
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ModalActionChip(
-                            label = "Save ID",
-                            accent = CatppuccinMocha.Lavender,
-                            enabled = !syncState.isSigningIn,
-                            onClick = { onSaveClientId(clientIdState.text.toString()) },
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                        if (syncState.isSigningIn) {
-                            ModalActionChip(
-                                label = "Cancel",
-                                accent = CatppuccinMocha.Red,
-                                enabled = true,
-                                onClick = onCancelSignIn,
-                            )
-                        } else if (syncState.isSignedIn && syncState.status != AndroidSyncStatus.AUTH_REQUIRED) {
-                            ModalActionChip(
-                                label = if (syncState.status == AndroidSyncStatus.SYNCING) "Syncing…" else "Sync Now",
-                                accent = CatppuccinMocha.Blue,
-                                enabled = syncState.status != AndroidSyncStatus.SYNCING,
-                                onClick = onSyncNow,
-                            )
-                            ModalActionChip(
-                                label = "Sign Out",
-                                accent = CatppuccinMocha.Red,
-                                enabled = true,
-                                onClick = onSignOut,
-                            )
-                        } else {
-                            ModalActionChip(
-                                label = "Sign in with Google",
-                                accent = CatppuccinMocha.Mauve,
-                                enabled = true,
-                                onClick = { onSignIn(clientIdState.text.toString()) },
-                            )
+                    AndroidSettingsTab.SYNC -> {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            AndroidSyncStatusCard(syncState)
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Android OAuth Client ID (PKCE)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.secondary,
+                                )
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = colors.background,
+                                    border = BorderStroke(1.dp, colors.surface1),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        if (clientIdState.text.isEmpty()) {
+                                            Text(
+                                                text = "1234567890-xxxx.apps.googleusercontent.com",
+                                                style = TextStyle(
+                                                    color = colors.overlay0,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 12.sp,
+                                                ),
+                                            )
+                                        }
+                                        BasicTextField(
+                                            state = clientIdState,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            lineLimits = TextFieldLineLimits.SingleLine,
+                                            textStyle = TextStyle(
+                                                color = colors.text,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 12.sp,
+                                            ),
+                                            cursorBrush = SolidColor(colors.primary),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Stored in Android Keystore EncryptedSharedPreferences. No client secret is needed on Android.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.overlay2,
+                                )
+                                Text(
+                                    text = "In Google Cloud Console, enable Advanced settings → Custom URI scheme on your Android OAuth client (com.sketchfy.android).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.subtext0,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ModalActionChip(
+                                    label = "Save ID",
+                                    accent = colors.secondary,
+                                    enabled = !syncState.isSigningIn,
+                                    onClick = { onSaveClientId(clientIdState.text.toString()) },
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                                if (syncState.isSigningIn) {
+                                    ModalActionChip(
+                                        label = "Cancel",
+                                        accent = colors.danger,
+                                        enabled = true,
+                                        onClick = onCancelSignIn,
+                                    )
+                                } else if (syncState.isSignedIn && syncState.status != AndroidSyncStatus.AUTH_REQUIRED) {
+                                    ModalActionChip(
+                                        label = if (syncState.status == AndroidSyncStatus.SYNCING) "Syncing…" else "Sync Now",
+                                        accent = colors.blue,
+                                        enabled = syncState.status != AndroidSyncStatus.SYNCING,
+                                        onClick = onSyncNow,
+                                    )
+                                    ModalActionChip(
+                                        label = "Sign Out",
+                                        accent = colors.danger,
+                                        enabled = true,
+                                        onClick = onSignOut,
+                                    )
+                                } else {
+                                    ModalActionChip(
+                                        label = "Sign in with Google",
+                                        accent = colors.primary,
+                                        enabled = true,
+                                        onClick = { onSignIn(clientIdState.text.toString()) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -787,7 +894,33 @@ private fun AndroidSyncSettingsModal(
 }
 
 @Composable
+private fun AndroidSettingsTabButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = SketchfyTheme.colors
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(7.dp),
+        color = if (selected) colors.primary else colors.surface0,
+        border = BorderStroke(1.dp, if (selected) colors.primary else colors.surface1),
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else colors.subtext1,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
 private fun AndroidSyncStatusCard(syncState: AndroidSyncState) {
+    val colors = SketchfyTheme.colors
     val accent = syncStatusColor(syncState.status)
     val lastSyncedLabel = syncState.lastSyncedAtEpochMs?.let { epochMs ->
         val formatted = Instant.ofEpochMilli(epochMs)
@@ -799,8 +932,8 @@ private fun AndroidSyncStatusCard(syncState: AndroidSyncState) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(8.dp),
-        color = CatppuccinMocha.Base,
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+        color = colors.background,
+        border = BorderStroke(1.dp, colors.surface1),
     ) {
         Column(
             modifier = Modifier
@@ -828,14 +961,14 @@ private fun AndroidSyncStatusCard(syncState: AndroidSyncState) {
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
                         text = lastSyncedLabel,
-                        color = CatppuccinMocha.Overlay2,
+                        color = colors.overlay2,
                         fontSize = 11.sp,
                     )
                 }
             }
             Text(
                 text = syncState.statusMessage,
-                color = CatppuccinMocha.Subtext1,
+                color = colors.subtext1,
                 fontSize = 12.sp,
             )
         }
@@ -849,7 +982,7 @@ private fun ModalActionChip(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val effective = if (enabled) accent else CatppuccinMocha.Overlay0
+    val effective = if (enabled) accent else SketchfyTheme.colors.overlay0
     Surface(
         modifier = Modifier
             .clip(RoundedCornerShape(7.dp))
@@ -870,10 +1003,11 @@ private fun ModalActionChip(
 
 @Composable
 private fun EmptyMobileWorkspace(onCreateNote: () -> Unit) {
+    val colors = SketchfyTheme.colors
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Base)
+            .background(colors.background)
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -882,18 +1016,18 @@ private fun EmptyMobileWorkspace(onCreateNote: () -> Unit) {
             text = "No active notes",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            color = CatppuccinMocha.Text,
+            color = colors.text,
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = "Create a note or sign in to Google Drive to pull your vault.",
             style = MaterialTheme.typography.bodySmall,
-            color = CatppuccinMocha.Subtext0,
+            color = colors.subtext0,
         )
         Spacer(modifier = Modifier.height(16.dp))
         ModalActionChip(
             label = "+ New Note",
-            accent = CatppuccinMocha.Mauve,
+            accent = colors.primary,
             enabled = true,
             onClick = onCreateNote,
         )
@@ -909,11 +1043,13 @@ private fun syncStatusBadgeLabel(syncState: AndroidSyncState): String = when (sy
     AndroidSyncStatus.ERROR -> "Error"
 }
 
+@Composable
+@ReadOnlyComposable
 private fun syncStatusColor(status: AndroidSyncStatus): Color = when (status) {
-    AndroidSyncStatus.SIGNED_OUT -> CatppuccinMocha.Overlay1
-    AndroidSyncStatus.IDLE -> CatppuccinMocha.Blue
-    AndroidSyncStatus.SYNCING -> CatppuccinMocha.Sky
-    AndroidSyncStatus.SYNCED -> CatppuccinMocha.Green
-    AndroidSyncStatus.AUTH_REQUIRED -> CatppuccinMocha.Yellow
-    AndroidSyncStatus.ERROR -> CatppuccinMocha.Red
+    AndroidSyncStatus.SIGNED_OUT -> SketchfyTheme.colors.overlay1
+    AndroidSyncStatus.IDLE -> SketchfyTheme.colors.blue
+    AndroidSyncStatus.SYNCING -> SketchfyTheme.colors.sky
+    AndroidSyncStatus.SYNCED -> SketchfyTheme.colors.success
+    AndroidSyncStatus.AUTH_REQUIRED -> SketchfyTheme.colors.warning
+    AndroidSyncStatus.ERROR -> SketchfyTheme.colors.danger
 }

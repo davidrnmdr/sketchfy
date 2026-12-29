@@ -10,6 +10,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.sketchfy.android.BuildConfig
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.sync.GoogleOAuthConfig
 import com.sketchfy.sync.GoogleOAuthUrlBuilder
 import com.sketchfy.sync.KtorDriveTransport
@@ -32,7 +33,6 @@ private const val ENCRYPTED_PREFS_NAME = "sketchfy_oauth_encrypted"
 private const val KEY_TOKENS_JSON = "oauth_tokens_json"
 private const val KEY_CLIENT_ID = "android_oauth_client_id"
 private const val DEFAULT_AUTH_TIMEOUT_MS = 300_000L
-private const val MANTLE_TOOLBAR_ARGB = 0xFF181825.toInt()
 
 private val AuthJson = Json {
     ignoreUnknownKeys = true
@@ -377,14 +377,21 @@ class AndroidOAuthHelper(
     }
 
     companion object {
-        fun openChromeCustomTab(activity: Activity, url: String) {
-            val darkColors = CustomTabColorSchemeParams.Builder()
-                .setToolbarColor(MANTLE_TOOLBAR_ARGB)
-                .setNavigationBarColor(MANTLE_TOOLBAR_ARGB)
+        fun openChromeCustomTab(
+            activity: Activity,
+            url: String,
+            isDark: Boolean = true,
+            toolbarColorArgb: Int = BuiltInThemes.CatppuccinMocha.palette.panel,
+        ) {
+            val schemeParams = CustomTabColorSchemeParams.Builder()
+                .setToolbarColor(toolbarColorArgb)
+                .setNavigationBarColor(toolbarColorArgb)
                 .build()
             val customTabsIntent = CustomTabsIntent.Builder()
-                .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
-                .setDefaultColorSchemeParams(darkColors)
+                .setColorScheme(
+                    if (isDark) CustomTabsIntent.COLOR_SCHEME_DARK else CustomTabsIntent.COLOR_SCHEME_LIGHT,
+                )
+                .setDefaultColorSchemeParams(schemeParams)
                 .setShowTitle(true)
                 .build()
             customTabsIntent.launchUrl(activity, Uri.parse(url))

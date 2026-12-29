@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicSecureTextField
@@ -23,11 +25,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,19 +51,31 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sketchfy.domain.model.BuiltInThemes
+import com.sketchfy.domain.model.SketchfyThemeDefinition
+import com.sketchfy.domain.model.ThemeId
 import com.sketchfy.sync.GoogleOAuthConfig
-import com.sketchfy.ui.theme.CatppuccinMocha
+import com.sketchfy.ui.theme.AppearanceSettingsPanel
+import com.sketchfy.ui.theme.SketchfyTheme
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val SYNC_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
+internal enum class DesktopSettingsTab {
+    APPEARANCE,
+    SYNC_AND_EXPORT,
+}
+
 @Composable
 internal fun SyncSettingsModal(
     isOpen: Boolean,
     syncState: DesktopSyncState,
     exportState: DesktopExportState = DesktopExportState(),
+    themes: List<SketchfyThemeDefinition> = BuiltInThemes.all,
+    activeThemeId: ThemeId = ThemeId.CATPPUCCIN_MOCHA,
+    initialTab: DesktopSettingsTab = DesktopSettingsTab.APPEARANCE,
     loadInitialConfig: () -> GoogleOAuthConfig?,
     onSaveCredentials: (clientId: String, clientSecret: String) -> Unit,
     onSignIn: (clientId: String, clientSecret: String) -> Unit,
@@ -67,6 +83,14 @@ internal fun SyncSettingsModal(
     onSignOut: () -> Unit,
     onSyncNow: () -> Unit,
     onExportVault: () -> Unit = {},
+    onSelectTheme: (ThemeId) -> Unit = {},
+    onSaveCustomTheme: (SketchfyThemeDefinition) -> Unit = {},
+    onDuplicateTheme: (ThemeId) -> Unit = {},
+    onDeleteCustomTheme: (ThemeId) -> Unit = {},
+    onImportThemeJson: (String) -> Result<SketchfyThemeDefinition> = {
+        Result.failure(UnsupportedOperationException("Theme import is not configured"))
+    },
+    onCopyThemeJson: (ThemeId) -> Unit = {},
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -75,6 +99,9 @@ internal fun SyncSettingsModal(
     SyncSettingsModalContent(
         syncState = syncState,
         exportState = exportState,
+        themes = themes,
+        activeThemeId = activeThemeId,
+        initialTab = initialTab,
         loadInitialConfig = loadInitialConfig,
         onSaveCredentials = onSaveCredentials,
         onSignIn = onSignIn,
@@ -82,6 +109,12 @@ internal fun SyncSettingsModal(
         onSignOut = onSignOut,
         onSyncNow = onSyncNow,
         onExportVault = onExportVault,
+        onSelectTheme = onSelectTheme,
+        onSaveCustomTheme = onSaveCustomTheme,
+        onDuplicateTheme = onDuplicateTheme,
+        onDeleteCustomTheme = onDeleteCustomTheme,
+        onImportThemeJson = onImportThemeJson,
+        onCopyThemeJson = onCopyThemeJson,
         onDismiss = onDismiss,
         modifier = modifier,
     )
@@ -91,6 +124,9 @@ internal fun SyncSettingsModal(
 private fun SyncSettingsModalContent(
     syncState: DesktopSyncState,
     exportState: DesktopExportState,
+    themes: List<SketchfyThemeDefinition>,
+    activeThemeId: ThemeId,
+    initialTab: DesktopSettingsTab,
     loadInitialConfig: () -> GoogleOAuthConfig?,
     onSaveCredentials: (clientId: String, clientSecret: String) -> Unit,
     onSignIn: (clientId: String, clientSecret: String) -> Unit,
@@ -98,18 +134,26 @@ private fun SyncSettingsModalContent(
     onSignOut: () -> Unit,
     onSyncNow: () -> Unit,
     onExportVault: () -> Unit,
+    onSelectTheme: (ThemeId) -> Unit,
+    onSaveCustomTheme: (SketchfyThemeDefinition) -> Unit,
+    onDuplicateTheme: (ThemeId) -> Unit,
+    onDeleteCustomTheme: (ThemeId) -> Unit,
+    onImportThemeJson: (String) -> Result<SketchfyThemeDefinition>,
+    onCopyThemeJson: (ThemeId) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SketchfyTheme.colors
     val initialConfig = remember { loadInitialConfig() }
     val clientIdState = remember { TextFieldState(initialConfig?.clientId.orEmpty()) }
     val clientSecretState = remember { TextFieldState(initialConfig?.clientSecret.orEmpty()) }
     var showSecret by remember { mutableStateOf(false) }
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(CatppuccinMocha.Crust.copy(alpha = 0.72f))
+            .background(colors.backdrop.copy(alpha = 0.72f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -128,119 +172,195 @@ private fun SyncSettingsModalContent(
     ) {
         Surface(
             modifier = Modifier
-                .widthIn(max = 560.dp)
+                .widthIn(max = 680.dp)
                 .fillMaxWidth()
+                .fillMaxHeight(0.86f)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {},
                 ),
             shape = RoundedCornerShape(12.dp),
-            color = CatppuccinMocha.Mantle,
-            border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+            color = colors.panel,
+            border = BorderStroke(1.dp, colors.surface1),
             shadowElevation = 16.dp,
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 SettingsHeader(onDismiss = onDismiss)
-                HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
+                SettingsTabStrip(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it },
+                )
+                HorizontalDivider(color = colors.surface1, thickness = 1.dp)
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    SyncStatusCard(syncState = syncState)
-
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "Google Desktop OAuth Credentials",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CatppuccinMocha.Lavender,
-                        )
-                        CredentialField(
-                            label = "Client ID",
-                            placeholder = "1234567890-xxxx.apps.googleusercontent.com",
-                            state = clientIdState,
-                        )
-                        SecretCredentialField(
-                            label = "Client Secret",
-                            placeholder = "GOCSPX-...",
-                            state = clientSecretState,
-                            revealed = showSecret,
-                            onToggleReveal = { showSecret = !showSecret },
-                        )
-                        Text(
-                            text = "Encrypted locally using Windows DPAPI. See docs/google-drive-oauth-setup.md for the 5-minute setup guide.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CatppuccinMocha.Overlay2,
+                when (selectedTab) {
+                    DesktopSettingsTab.APPEARANCE -> {
+                        AppearanceSettingsPanel(
+                            themes = themes,
+                            activeThemeId = activeThemeId,
+                            onSelectTheme = onSelectTheme,
+                            onSaveCustomTheme = onSaveCustomTheme,
+                            onDuplicateTheme = onDuplicateTheme,
+                            onDeleteCustomTheme = onDeleteCustomTheme,
+                            onImportThemeJson = onImportThemeJson,
+                            onCopyThemeJson = onCopyThemeJson,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ModalActionButton(
-                            label = "Save Credentials",
-                            accentColor = CatppuccinMocha.Lavender,
-                            enabled = !syncState.isSigningIn,
-                            onClick = {
-                                onSaveCredentials(
-                                    clientIdState.text.toString(),
-                                    clientSecretState.text.toString(),
+                    DesktopSettingsTab.SYNC_AND_EXPORT -> {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            SyncStatusCard(syncState = syncState)
+
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "Google Desktop OAuth Credentials",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.secondary,
                                 )
-                            },
-                        )
+                                CredentialField(
+                                    label = "Client ID",
+                                    placeholder = "1234567890-xxxx.apps.googleusercontent.com",
+                                    state = clientIdState,
+                                )
+                                SecretCredentialField(
+                                    label = "Client Secret",
+                                    placeholder = "GOCSPX-...",
+                                    state = clientSecretState,
+                                    revealed = showSecret,
+                                    onToggleReveal = { showSecret = !showSecret },
+                                )
+                                Text(
+                                    text = "Encrypted locally using Windows DPAPI. See docs/google-drive-oauth-setup.md for the 5-minute setup guide.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.overlay2,
+                                )
+                            }
 
-                        Spacer(modifier = Modifier.weight(1f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ModalActionButton(
+                                    label = "Save Credentials",
+                                    accentColor = colors.secondary,
+                                    enabled = !syncState.isSigningIn,
+                                    onClick = {
+                                        onSaveCredentials(
+                                            clientIdState.text.toString(),
+                                            clientSecretState.text.toString(),
+                                        )
+                                    },
+                                )
 
-                        if (syncState.isSigningIn) {
-                            ModalActionButton(
-                                label = "Cancel",
-                                accentColor = CatppuccinMocha.Red,
-                                enabled = true,
-                                onClick = onCancelSignIn,
-                            )
-                        } else if (!shouldShowSignInAction(syncState)) {
-                            ModalActionButton(
-                                label = if (syncState.status == SyncStatusKind.SYNCING) "Syncing…" else "Sync Now",
-                                accentColor = CatppuccinMocha.Blue,
-                                enabled = syncState.status != SyncStatusKind.SYNCING,
-                                onClick = onSyncNow,
-                            )
-                            ModalActionButton(
-                                label = "Sign Out",
-                                accentColor = CatppuccinMocha.Red,
-                                enabled = true,
-                                onClick = onSignOut,
-                            )
-                        } else {
-                            ModalActionButton(
-                                label = "Sign in with Google",
-                                accentColor = CatppuccinMocha.Mauve,
-                                enabled = true,
-                                onClick = {
-                                    onSignIn(
-                                        clientIdState.text.toString(),
-                                        clientSecretState.text.toString(),
+                                Spacer(modifier = Modifier.weight(1f))
+
+                                if (syncState.isSigningIn) {
+                                    ModalActionButton(
+                                        label = "Cancel",
+                                        accentColor = colors.danger,
+                                        enabled = true,
+                                        onClick = onCancelSignIn,
                                     )
-                                },
+                                } else if (!shouldShowSignInAction(syncState)) {
+                                    ModalActionButton(
+                                        label = if (syncState.status == SyncStatusKind.SYNCING) "Syncing…" else "Sync Now",
+                                        accentColor = colors.blue,
+                                        enabled = syncState.status != SyncStatusKind.SYNCING,
+                                        onClick = onSyncNow,
+                                    )
+                                    ModalActionButton(
+                                        label = "Sign Out",
+                                        accentColor = colors.danger,
+                                        enabled = true,
+                                        onClick = onSignOut,
+                                    )
+                                } else {
+                                    ModalActionButton(
+                                        label = "Sign in with Google",
+                                        accentColor = colors.primary,
+                                        enabled = true,
+                                        onClick = {
+                                            onSignIn(
+                                                clientIdState.text.toString(),
+                                                clientSecretState.text.toString(),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = colors.surface1, thickness = 1.dp)
+
+                            VaultExportSection(
+                                exportState = exportState,
+                                onExportVault = onExportVault,
                             )
                         }
                     }
-
-                    HorizontalDivider(color = CatppuccinMocha.Surface1, thickness = 1.dp)
-
-                    VaultExportSection(
-                        exportState = exportState,
-                        onExportVault = onExportVault,
-                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsTabStrip(
+    selectedTab: DesktopSettingsTab,
+    onSelectTab: (DesktopSettingsTab) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SettingsTabButton(
+            label = "Appearance",
+            selected = selectedTab == DesktopSettingsTab.APPEARANCE,
+            onClick = { onSelectTab(DesktopSettingsTab.APPEARANCE) },
+        )
+        SettingsTabButton(
+            label = "Sync & Export",
+            selected = selectedTab == DesktopSettingsTab.SYNC_AND_EXPORT,
+            onClick = { onSelectTab(DesktopSettingsTab.SYNC_AND_EXPORT) },
+        )
+    }
+}
+
+@Composable
+private fun SettingsTabButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = SketchfyTheme.colors
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(7.dp),
+        color = if (selected) colors.primary else colors.surface0,
+        border = BorderStroke(1.dp, if (selected) colors.primary else colors.surface1),
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else colors.subtext1,
+        )
     }
 }
 
@@ -249,6 +369,7 @@ private fun VaultExportSection(
     exportState: DesktopExportState,
     onExportVault: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -263,27 +384,27 @@ private fun VaultExportSection(
                     text = "Local Vault Export",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = CatppuccinMocha.Lavender,
+                    color = colors.secondary,
                 )
                 Text(
-                    text = "Export active notes as Markdown with dark-paper SVG ink and images.",
+                    text = "Export active Notes as Markdown with active Theme SVG ink and images.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = CatppuccinMocha.Overlay2,
+                    color = colors.overlay2,
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
             ModalActionButton(
                 label = if (exportState.isExporting) "Exporting…" else "Export Vault…",
-                accentColor = CatppuccinMocha.Green,
+                accentColor = colors.success,
                 enabled = !exportState.isExporting,
                 onClick = onExportVault,
             )
         }
         exportState.statusMessage?.let { message ->
             val statusColor = when {
-                exportState.isError -> CatppuccinMocha.Red
-                exportState.isExporting -> CatppuccinMocha.Sky
-                else -> CatppuccinMocha.Green
+                exportState.isError -> colors.danger
+                exportState.isExporting -> colors.sky
+                else -> colors.success
             }
             Text(
                 text = message,
@@ -296,6 +417,7 @@ private fun VaultExportSection(
 
 @Composable
 private fun SettingsHeader(onDismiss: () -> Unit) {
+    val colors = SketchfyTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -304,25 +426,25 @@ private fun SettingsHeader(onDismiss: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = "Google Drive Sync Settings",
+            text = "Settings",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            color = CatppuccinMocha.Text,
+            color = colors.text,
         )
         Surface(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
                 .clickable(onClick = onDismiss),
             shape = RoundedCornerShape(6.dp),
-            color = CatppuccinMocha.Surface0,
-            border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+            color = colors.surface0,
+            border = BorderStroke(1.dp, colors.surface1),
         ) {
             Text(
                 text = "Close",
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                color = CatppuccinMocha.Subtext0,
+                color = colors.subtext0,
             )
         }
     }
@@ -330,6 +452,7 @@ private fun SettingsHeader(onDismiss: () -> Unit) {
 
 @Composable
 private fun SyncStatusCard(syncState: DesktopSyncState) {
+    val colors = SketchfyTheme.colors
     val accent = syncStatusColor(syncState.status)
     val badgeText = syncStatusBadgeLabel(syncState)
     val lastSyncedLabel = syncState.lastSyncedAtEpochMs?.let { epochMs ->
@@ -343,8 +466,8 @@ private fun SyncStatusCard(syncState: DesktopSyncState) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(8.dp),
-        color = CatppuccinMocha.Base,
-        border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+        color = colors.background,
+        border = BorderStroke(1.dp, colors.surface1),
     ) {
         Column(
             modifier = Modifier
@@ -373,14 +496,14 @@ private fun SyncStatusCard(syncState: DesktopSyncState) {
                     Text(
                         text = lastSyncedLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = CatppuccinMocha.Overlay2,
+                        color = colors.overlay2,
                     )
                 }
             }
             Text(
                 text = syncState.statusMessage,
                 style = MaterialTheme.typography.bodySmall,
-                color = CatppuccinMocha.Subtext1,
+                color = colors.subtext1,
             )
         }
     }
@@ -392,17 +515,18 @@ private fun CredentialField(
     placeholder: String,
     state: TextFieldState,
 ) {
+    val colors = SketchfyTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = CatppuccinMocha.Subtext0,
+            color = colors.subtext0,
         )
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(6.dp),
-            color = CatppuccinMocha.Base,
-            border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+            color = colors.background,
+            border = BorderStroke(1.dp, colors.surface1),
         ) {
             Box(
                 modifier = Modifier
@@ -413,7 +537,7 @@ private fun CredentialField(
                     Text(
                         text = placeholder,
                         style = TextStyle(
-                            color = CatppuccinMocha.Overlay0,
+                            color = colors.overlay0,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 13.sp,
                         ),
@@ -424,11 +548,11 @@ private fun CredentialField(
                     modifier = Modifier.fillMaxWidth(),
                     lineLimits = TextFieldLineLimits.SingleLine,
                     textStyle = TextStyle(
-                        color = CatppuccinMocha.Text,
+                        color = colors.text,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp,
                     ),
-                    cursorBrush = SolidColor(CatppuccinMocha.Mauve),
+                    cursorBrush = SolidColor(colors.primary),
                 )
             }
         }
@@ -443,6 +567,7 @@ private fun SecretCredentialField(
     revealed: Boolean,
     onToggleReveal: () -> Unit,
 ) {
+    val colors = SketchfyTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -452,7 +577,7 @@ private fun SecretCredentialField(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = CatppuccinMocha.Subtext0,
+                color = colors.subtext0,
             )
             Text(
                 text = if (revealed) "Hide" else "Show",
@@ -462,14 +587,14 @@ private fun SecretCredentialField(
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
-                color = CatppuccinMocha.Blue,
+                color = colors.blue,
             )
         }
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(6.dp),
-            color = CatppuccinMocha.Base,
-            border = BorderStroke(1.dp, CatppuccinMocha.Surface1),
+            color = colors.background,
+            border = BorderStroke(1.dp, colors.surface1),
         ) {
             Box(
                 modifier = Modifier
@@ -480,7 +605,7 @@ private fun SecretCredentialField(
                     Text(
                         text = placeholder,
                         style = TextStyle(
-                            color = CatppuccinMocha.Overlay0,
+                            color = colors.overlay0,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 13.sp,
                         ),
@@ -495,11 +620,11 @@ private fun SecretCredentialField(
                         TextObfuscationMode.Hidden
                     },
                     textStyle = TextStyle(
-                        color = CatppuccinMocha.Text,
+                        color = colors.text,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp,
                     ),
-                    cursorBrush = SolidColor(CatppuccinMocha.Mauve),
+                    cursorBrush = SolidColor(colors.primary),
                 )
             }
         }
@@ -513,7 +638,7 @@ private fun ModalActionButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val effectiveColor = if (enabled) accentColor else CatppuccinMocha.Overlay0
+    val effectiveColor = if (enabled) accentColor else SketchfyTheme.colors.overlay0
     Surface(
         modifier = Modifier
             .clip(RoundedCornerShape(7.dp))
@@ -544,11 +669,13 @@ internal fun syncStatusBadgeLabel(syncState: DesktopSyncState): String = when (s
     SyncStatusKind.ERROR -> "Error"
 }
 
+@Composable
+@ReadOnlyComposable
 internal fun syncStatusColor(status: SyncStatusKind): Color = when (status) {
-    SyncStatusKind.SIGNED_OUT -> CatppuccinMocha.Overlay1
-    SyncStatusKind.IDLE -> CatppuccinMocha.Blue
-    SyncStatusKind.SYNCING -> CatppuccinMocha.Sky
-    SyncStatusKind.SYNCED -> CatppuccinMocha.Green
-    SyncStatusKind.AUTH_REQUIRED -> CatppuccinMocha.Yellow
-    SyncStatusKind.ERROR -> CatppuccinMocha.Red
+    SyncStatusKind.SIGNED_OUT -> SketchfyTheme.colors.overlay1
+    SyncStatusKind.IDLE -> SketchfyTheme.colors.blue
+    SyncStatusKind.SYNCING -> SketchfyTheme.colors.sky
+    SyncStatusKind.SYNCED -> SketchfyTheme.colors.success
+    SyncStatusKind.AUTH_REQUIRED -> SketchfyTheme.colors.warning
+    SyncStatusKind.ERROR -> SketchfyTheme.colors.danger
 }

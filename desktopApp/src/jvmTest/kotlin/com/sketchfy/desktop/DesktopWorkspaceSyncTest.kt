@@ -6,14 +6,17 @@ import com.sketchfy.data.JvmInkCanvasStore
 import com.sketchfy.data.NoteRepository
 import com.sketchfy.db.SketchfyDatabase
 import com.sketchfy.domain.model.BlockId
+import com.sketchfy.domain.model.BuiltInThemes
 import com.sketchfy.domain.model.CanvasId
 import com.sketchfy.domain.model.ImageId
 import com.sketchfy.domain.model.InkCanvasData
 import com.sketchfy.domain.model.Note
 import com.sketchfy.domain.model.NoteId
 import com.sketchfy.domain.model.SketchfyJson
+import com.sketchfy.domain.model.SketchfyThemeDefinition
 import com.sketchfy.domain.model.TextBlock
 import com.sketchfy.domain.model.TextStyle
+import com.sketchfy.domain.model.ThemeId
 import com.sketchfy.sync.DriveChange
 import com.sketchfy.sync.DriveChangesPage
 import com.sketchfy.sync.DriveFileMetadata
@@ -238,6 +241,86 @@ class DesktopWorkspaceSyncTest {
             }
         }
     }
+
+    @Test
+    fun `custom theme pushes to Drive and remote deletion falls back while new remote theme preserves activeTheme`() {
+        withTempVault { vaultDir ->
+            runBlocking {
+                var now = 300_000L
+                val clock = { now += 10; now }
+                val driver = DesktopDriverFactory.createDriver(vaultDir.resolve("sketchfy.db"))
+                val db = SketchfyDatabase(driver)
+                val repo = NoteRepository(db = db, clock = clock)
+                val inkStore = JvmInkCanvasStore(vaultDir)
+                val imageStore = JvmImageAssetStore(vaultDir)
+                val tokenStore = InMemoryTokenStore().apply {
+                    save(OAuthTokens("acc", "ref", 999_999_999L))
+                }
+                val savedConfig = GoogleOAuthConfig("cid", "sec")
+                val fakeDrive = FakeInMemoryDriveTransport()
+
+                val controller = DesktopWorkspaceController(
+                    repository = repo,
+                    imageAssetStore = imageStore,
+                    imageImportService = ImageImportService(imageStore, clock = clock),
+                    clock = clock,
+                    syncDependencies = DesktopSyncDependencies(
+                        inkCanvasStore = inkStore,
+                        tokenStore = tokenStore,
+                        loadOAuthConfig = { savedConfig },
+                        saveOAuthConfig = {},
+                        transportFactory = { fakeDrive },
+                        signInWithBrowser = { error("not used") },
+                        debounceMs = 40L,
+                    ),
+                )
+
+                try {
+                    val custom = SketchfyThemeDefinition(
+                        id = ThemeId("desktop-custom-1"),
+                        name = "Desktop Solarized",
+                        isDark = true,
+                        palette = BuiltInThemes.DefaultDark.palette,
+                    )
+                    controller.saveCustomTheme(custom)
+                    assertEquals(custom.id, controller.state.value.activeTheme.id)
+
+                    delay(180L)
+                    assertIs<SyncResult.Success>(controller.syncNowAndAwait(isBackground = true))
+                    assertTrue(fakeDrive.hasFileInFolder("themes", "${custom.id.value}.json"))
+
+                    // Pull a brand-new remote custom Theme: availableThemes gains it, activeTheme stays untouched
+                    val remoteTheme = SketchfyThemeDefinition(
+                        id = ThemeId("remote-custom-2"),
+                        name = "Remote Paper",
+                        isDark = false,
+                        palette = BuiltInThemes.DefaultLight.palette,
+                        updatedAtEpochMs = clock(),
+                    )
+                    fakeDrive.seedRemoteFile(
+                        folderName = "themes",
+                        fileName = "${remoteTheme.id.value}.json",
+                        mimeType = "application/json",
+                        bytes = SketchfyJson.encodeToString(SketchfyThemeDefinition.serializer(), remoteTheme)
+                            .encodeToByteArray(),
+                    )
+
+                    assertIs<SyncResult.Success>(controller.syncNowAndAwait(isBackground = true))
+                    assertTrue(controller.state.value.availableThemes.any { it.id == remoteTheme.id })
+                    assertEquals(custom.id, controller.state.value.activeTheme.id)
+
+                    // Pull remote deletion of the currently active custom Theme: falls back to Catppuccin Mocha
+                    assertTrue(fakeDrive.removeRemoteFile("themes", "${custom.id.value}.json"))
+                    assertIs<SyncResult.Success>(controller.syncNowAndAwait(isBackground = true))
+                    assertTrue(controller.state.value.availableThemes.none { it.id == custom.id })
+                    assertEquals(BuiltInThemes.CatppuccinMocha, controller.state.value.activeTheme)
+                } finally {
+                    controller.close()
+                    driver.close()
+                }
+            }
+        }
+    }
 }
 
 private class InMemoryTokenStore : TokenStore {
@@ -256,6 +339,7 @@ private class FakeInMemoryDriveTransport(
 ) : DriveTransport {
     private val folders = linkedMapOf<Pair<String?, String>, String>()
     private val files = linkedMapOf<String, Pair<DriveFileMetadata, ByteArray>>()
+    private val changeLog = mutableListOf<DriveChange>()
     private val activeCalls = AtomicInteger(0)
     val maxConcurrentCalls = AtomicInteger(0)
     val uploadCalls = AtomicInteger(0)
@@ -266,12 +350,35 @@ private class FakeInMemoryDriveTransport(
         val rootId = folders.getOrPut(null to "Sketchfy") { "folder-${nextId++}" }
         val folderId = folders.getOrPut(rootId to folderName) { "folder-${nextId++}" }
         val id = "file-${nextId++}"
-        files[id] = DriveFileMetadata(
+        val meta = DriveFileMetadata(
             fileId = id,
             name = fileName,
             parentId = folderId,
             mimeType = mimeType,
-        ) to bytes
+        )
+        files[id] = meta to bytes
+        synchronized(changeLog) {
+            changeLog.add(DriveChange(fileId = id, removed = false, file = meta))
+        }
+    }
+
+    fun hasFileInFolder(folderName: String, fileName: String): Boolean {
+        val rootId = folders[null to "Sketchfy"] ?: return false
+        val folderId = folders[rootId to folderName] ?: return false
+        return files.values.any { (meta, _) -> meta.parentId == folderId && meta.name == fileName }
+    }
+
+    fun removeRemoteFile(folderName: String, fileName: String): Boolean {
+        val rootId = folders[null to "Sketchfy"] ?: return false
+        val folderId = folders[rootId to folderName] ?: return false
+        val match = files.entries.firstOrNull { (_, pair) ->
+            pair.first.parentId == folderId && pair.first.name == fileName
+        } ?: return false
+        files.remove(match.key)
+        synchronized(changeLog) {
+            changeLog.add(DriveChange(fileId = match.key, removed = true, file = null))
+        }
+        return true
     }
 
     private suspend inline fun <T> tracked(block: () -> T): T {
@@ -324,10 +431,18 @@ private class FakeInMemoryDriveTransport(
         }
     }
 
-    override suspend fun getStartPageToken(accessToken: String): String = tracked { "start-1" }
+    override suspend fun getStartPageToken(accessToken: String): String = tracked {
+        synchronized(changeLog) { changeLog.size.toString() }
+    }
 
     override suspend fun listChanges(accessToken: String, pageToken: String): DriveChangesPage = tracked {
-        DriveChangesPage(changes = emptyList<DriveChange>(), newStartPageToken = pageToken)
+        synchronized(changeLog) {
+            val fromIndex = pageToken.toIntOrNull()?.coerceIn(0, changeLog.size) ?: changeLog.size
+            DriveChangesPage(
+                changes = changeLog.subList(fromIndex, changeLog.size).toList(),
+                newStartPageToken = changeLog.size.toString(),
+            )
+        }
     }
 
     override suspend fun refreshAccessToken(refreshToken: String): OAuthTokens =
