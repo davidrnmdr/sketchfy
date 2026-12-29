@@ -238,7 +238,7 @@ private fun TrashNoteRow(
                     )
                     TrashActionButton(
                         label = "Confirm Delete?",
-                        textColor = colors.backdrop,
+                        textColor = MaterialTheme.colorScheme.onError,
                         backgroundColor = colors.danger,
                         borderColor = colors.danger,
                         onClick = onConfirmPurge,

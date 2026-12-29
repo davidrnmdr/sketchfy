@@ -80,6 +80,15 @@ fun AppearanceSettingsPanel(
     var draft by remember { mutableStateOf<ThemeEditorDraft?>(null) }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(themes, draft?.editingId) {
+        val editingId = draft?.editingId ?: return@LaunchedEffect
+        val stillExists = themes.any { it.id == editingId && it.deletedAtEpochMs == null }
+        if (!stillExists) {
+            draft = null
+            feedbackMessage = "The Theme you were editing was deleted."
+        }
+    }
+
     val currentDraft = draft
     if (currentDraft == null) {
         ThemeListContent(
@@ -454,7 +463,7 @@ private fun ImportJsonCard(
                 )
                 ActionPill(
                     label = "Import",
-                    textColor = colors.backdrop,
+                    textColor = MaterialTheme.colorScheme.onPrimary,
                     backgroundColor = colors.primary,
                     borderColor = colors.primary,
                     onClick = onImport,
@@ -564,7 +573,7 @@ private fun ThemeCard(
                     )
                     ActionPill(
                         label = "Confirm Delete",
-                        textColor = colors.backdrop,
+                        textColor = MaterialTheme.colorScheme.onError,
                         backgroundColor = colors.danger,
                         borderColor = colors.danger,
                         onClick = onConfirmDelete,
@@ -809,7 +818,7 @@ private fun ThemeEditorContent(
             ActionPill(
                 label = "Save Theme",
                 enabled = canSave,
-                textColor = if (canSave) colors.backdrop else colors.overlay0,
+                textColor = if (canSave) MaterialTheme.colorScheme.onPrimary else colors.overlay0,
                 backgroundColor = if (canSave) colors.primary else colors.surface0,
                 borderColor = if (canSave) colors.primary else colors.surface1,
                 onClick = {
