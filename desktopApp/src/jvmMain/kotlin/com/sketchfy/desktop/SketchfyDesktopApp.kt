@@ -483,11 +483,7 @@ private fun SketchfyDesktopShell(
             onImportThemeJson = { controller.importThemeJson(it) },
             onCopyThemeJson = { themeId ->
                 val json = controller.exportThemeJson(themeId)
-                if (json != null && DesktopClipboard.copyTextToSystemClipboard(json)) {
-                    controller.showToast("Theme JSON copied")
-                } else {
-                    controller.showToast("Could not copy Theme JSON")
-                }
+                json != null && DesktopClipboard.copyTextToSystemClipboard(json)
             },
             onDismiss = { controller.closeSettings() },
         )

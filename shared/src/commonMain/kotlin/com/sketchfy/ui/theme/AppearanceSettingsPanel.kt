@@ -65,6 +65,17 @@ import kotlin.math.roundToInt
 
 private const val MAX_DISPLAYED_NAME_LENGTH = 60
 
+private data class PanelFeedback(
+    val message: String,
+    val isError: Boolean = false,
+)
+
+private fun templateCopyName(sourceName: String): String {
+    val suffix = " Copy"
+    val base = sourceName.trim().take(MAX_DISPLAYED_NAME_LENGTH - suffix.length).trimEnd()
+    return "$base$suffix"
+}
+
 @Composable
 fun AppearanceSettingsPanel(
     themes: List<SketchfyThemeDefinition>,
@@ -74,18 +85,18 @@ fun AppearanceSettingsPanel(
     onDuplicateTheme: (ThemeId) -> Unit,
     onDeleteCustomTheme: (ThemeId) -> Unit,
     onImportThemeJson: (String) -> Result<SketchfyThemeDefinition>,
-    onCopyThemeJson: (ThemeId) -> Unit,
+    onCopyThemeJson: (ThemeId) -> Boolean,
     modifier: Modifier = Modifier,
 ) {
     var draft by remember { mutableStateOf<ThemeEditorDraft?>(null) }
-    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+    var feedback by remember { mutableStateOf<PanelFeedback?>(null) }
 
     LaunchedEffect(themes, draft?.editingId) {
         val editingId = draft?.editingId ?: return@LaunchedEffect
         val stillExists = themes.any { it.id == editingId && it.deletedAtEpochMs == null }
         if (!stillExists) {
             draft = null
-            feedbackMessage = "The Theme you were editing was deleted."
+            feedback = PanelFeedback("The Theme you were editing was deleted.")
         }
     }
 
@@ -94,35 +105,39 @@ fun AppearanceSettingsPanel(
         ThemeListContent(
             themes = themes,
             activeThemeId = activeThemeId,
-            feedbackMessage = feedbackMessage,
-            onClearFeedback = { feedbackMessage = null },
+            feedback = feedback,
+            onClearFeedback = { feedback = null },
             onSelectTheme = onSelectTheme,
             onStartNewFromTemplate = { template ->
-                feedbackMessage = null
-                draft = ThemeEditorDraft.fromTemplate(template, "${template.name} Copy")
+                feedback = null
+                draft = ThemeEditorDraft.fromTemplate(template, templateCopyName(template.name))
             },
             onEditCustomTheme = { theme ->
-                feedbackMessage = null
+                feedback = null
                 draft = ThemeEditorDraft.fromExisting(theme)
             },
             onDuplicateTheme = { themeId ->
                 onDuplicateTheme(themeId)
-                feedbackMessage = "Duplicated Theme."
+                feedback = PanelFeedback("Duplicated Theme.")
             },
             onDeleteCustomTheme = { themeId ->
                 onDeleteCustomTheme(themeId)
-                feedbackMessage = "Deleted custom Theme."
+                feedback = PanelFeedback("Deleted custom Theme.")
             },
             onImportThemeJson = { rawJson ->
                 val result = onImportThemeJson(rawJson)
                 result.onSuccess { imported ->
-                    feedbackMessage = "Imported \"${imported.name}\"."
+                    feedback = PanelFeedback("Imported \"${imported.name}\".")
                 }
                 result
             },
             onCopyThemeJson = { themeId ->
-                onCopyThemeJson(themeId)
-                feedbackMessage = "Copied Theme JSON to clipboard."
+                val copied = onCopyThemeJson(themeId)
+                feedback = if (copied) {
+                    PanelFeedback("Copied Theme JSON to clipboard.")
+                } else {
+                    PanelFeedback("Could not copy Theme JSON.", isError = true)
+                }
             },
             modifier = modifier,
         )
@@ -133,7 +148,7 @@ fun AppearanceSettingsPanel(
             onCancel = { draft = null },
             onSave = { definition ->
                 onSaveCustomTheme(definition)
-                feedbackMessage = "Saved \"${definition.name}\"."
+                feedback = PanelFeedback("Saved \"${definition.name}\".")
                 draft = null
             },
             modifier = modifier,
@@ -146,7 +161,7 @@ fun AppearanceSettingsPanel(
 private fun ThemeListContent(
     themes: List<SketchfyThemeDefinition>,
     activeThemeId: ThemeId,
-    feedbackMessage: String?,
+    feedback: PanelFeedback?,
     onClearFeedback: () -> Unit,
     onSelectTheme: (ThemeId) -> Unit,
     onStartNewFromTemplate: (SketchfyThemeDefinition) -> Unit,
@@ -208,12 +223,13 @@ private fun ThemeListContent(
             )
         }
 
-        if (feedbackMessage != null) {
+        if (feedback != null) {
+            val accent = if (feedback.isError) colors.danger else colors.success
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(8.dp),
-                color = colors.success.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, colors.success.copy(alpha = 0.35f)),
+                color = accent.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
             ) {
                 Row(
                     modifier = Modifier
@@ -223,8 +239,8 @@ private fun ThemeListContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = feedbackMessage,
-                        color = colors.success,
+                        text = feedback.message,
+                        color = accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f),

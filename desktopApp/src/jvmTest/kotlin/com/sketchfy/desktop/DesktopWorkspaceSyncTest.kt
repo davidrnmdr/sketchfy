@@ -286,8 +286,11 @@ class DesktopWorkspaceSyncTest {
                     assertEquals(custom.id, controller.state.value.activeTheme.id)
 
                     delay(180L)
+                    assertTrue(
+                        fakeDrive.hasFileInFolder("themes", "${custom.id.value}.json"),
+                        "Debounced sync should push custom Theme before manual sync",
+                    )
                     assertIs<SyncResult.Success>(controller.syncNowAndAwait(isBackground = true))
-                    assertTrue(fakeDrive.hasFileInFolder("themes", "${custom.id.value}.json"))
 
                     // Pull a brand-new remote custom Theme: availableThemes gains it, activeTheme stays untouched
                     val remoteTheme = SketchfyThemeDefinition(

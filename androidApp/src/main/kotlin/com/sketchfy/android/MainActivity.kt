@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -559,10 +560,11 @@ private fun SketchfyAndroidShell(
                     val json = controller.exportThemeJson(themeId)
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     if (json != null && clipboard != null) {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("Sketchfy Theme JSON", json))
-                        controller.showToast("Theme JSON copied")
+                        runCatching {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Sketchfy Theme JSON", json))
+                        }.isSuccess
                     } else {
-                        controller.showToast("Could not copy Theme JSON")
+                        false
                     }
                 },
                 onDismiss = { controller.closeSettings() },
@@ -684,7 +686,7 @@ private fun AndroidSyncSettingsModal(
     onDuplicateTheme: (ThemeId) -> Unit,
     onDeleteCustomTheme: (ThemeId) -> Unit,
     onImportThemeJson: (String) -> Result<SketchfyThemeDefinition>,
-    onCopyThemeJson: (ThemeId) -> Unit,
+    onCopyThemeJson: (ThemeId) -> Boolean,
     onDismiss: () -> Unit,
 ) {
     val colors = SketchfyTheme.colors
@@ -703,6 +705,7 @@ private fun AndroidSyncSettingsModal(
                 onClick = onDismiss,
             )
             .statusBarsPadding()
+            .imePadding()
             .navigationBarsPadding()
             .padding(18.dp),
         contentAlignment = Alignment.Center,

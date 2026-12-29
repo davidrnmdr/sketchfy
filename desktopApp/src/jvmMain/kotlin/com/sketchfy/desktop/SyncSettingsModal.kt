@@ -90,7 +90,7 @@ internal fun SyncSettingsModal(
     onImportThemeJson: (String) -> Result<SketchfyThemeDefinition> = {
         Result.failure(UnsupportedOperationException("Theme import is not configured"))
     },
-    onCopyThemeJson: (ThemeId) -> Unit = {},
+    onCopyThemeJson: (ThemeId) -> Boolean = { false },
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -139,7 +139,7 @@ private fun SyncSettingsModalContent(
     onDuplicateTheme: (ThemeId) -> Unit,
     onDeleteCustomTheme: (ThemeId) -> Unit,
     onImportThemeJson: (String) -> Result<SketchfyThemeDefinition>,
-    onCopyThemeJson: (ThemeId) -> Unit,
+    onCopyThemeJson: (ThemeId) -> Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
