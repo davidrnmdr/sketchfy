@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -141,16 +142,16 @@ fun NoteEditorScreen(
             onAction(EditorAction.FocusBlock(null))
         }
     }
+    val latestUnfocusBlockIfNeeded by rememberUpdatedState(unfocusBlockIfNeeded)
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = unfocusBlockIfNeeded,
-            )
+            // Pointer-only tap detection so Modifier.clickable's Key.Spacebar handler never unfocuses a focused text block.
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { latestUnfocusBlockIfNeeded() })
+            }
             .verticalScroll(scrollState),
         contentAlignment = Alignment.TopCenter,
     ) {
